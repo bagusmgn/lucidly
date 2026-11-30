@@ -49,3 +49,10 @@ export interface Backup {
   wallets?: Wallet[];
   transfers?: Transfer[];
 }
+
+/** Pilihan terakhir user, dipakai sebagai default form agar mencatat lebih cepat. */
+export interface LastUsed {
+  type: TxType;
+  category: Partial<Record<TxType, string>>;
+  walletId?: number;
+}

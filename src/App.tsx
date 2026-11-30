@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
-import type { Budgets, Categories, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
-import { budgetStorage, categoryStorage, hideStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
+import type { Budgets, Categories, LastUsed, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
+import { backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
 import { fmtDate, icon, monthLabel, monthTrend, parseBackup, rp, runRecurring, shiftMonth, sortTx, summarize, today, walletBalances, walletIdOf } from "./lib/domain";
+import type { QuickResult } from "./lib/quick";
+import { useTheme } from "./lib/theme";
 import { Donut, PALETTE, Trend } from "./components/Charts";
 import { BudgetForm, DataSheet, RecForm, TxForm } from "./components/Sheets";
-import { EyeIcon, PaletteIcon } from "./components/Icons";
-import { ThemeSheet } from "./components/ThemeSheet";
-import { useTheme } from "./lib/theme";
 import { CategorySheet, TransferSheet, WalletSheet } from "./components/Manage";
+import { ThemeSheet } from "./components/ThemeSheet";
+import { QuickAdd } from "./components/QuickAdd";
+import { TabBar, type Page } from "./components/TabBar";
+import { EyeIcon } from "./components/Icons";
+import { Onboarding } from "./components/Onboarding";
+import { usePwaInstall } from "./lib/pwa";
 
 type Action =
   | { type: "add"; tx: Transaction }
@@ -30,51 +35,86 @@ function boot() {
   return { tx: sortTx([...r.txs, ...txStorage.load()]), recs: r.recs };
 }
 
+function loadLast(): LastUsed {
+  const l = lastStorage.load();
+  return { type: l.type === "income" ? "income" : "expense", category: l.category && typeof l.category === "object" ? l.category : {}, walletId: l.walletId };
+}
+
+type Sheet = null | "tx" | "budget" | "rec" | "data" | "cats" | "wallets" | "transfer" | "theme";
+type Toast = { text: string; label: string; run: () => void };
+
 export default function App() {
   const [init] = useState(boot);
   const [tx, dispatch] = useReducer(reducer, init.tx);
   const [budgets, setBudgets] = useState<Budgets>(() => budgetStorage.load());
   const [recs, setRecs] = useState<Recurring[]>(init.recs);
-  const [tab, setTab] = useState<"all" | TxType>("all");
-  const [sheet, setSheet] = useState<null | "tx" | "budget" | "rec" | "data" | "cats" | "wallets" | "transfer" | "theme">(null);
-  const [theme, setTheme] = useTheme();
-  const [hidden, setHidden] = useState(() => hideStorage.load());
   const [cats, setCats] = useState<Categories>(() => categoryStorage.load());
   const [wallets, setWallets] = useState<Wallet[]>(() => walletStorage.load());
   const [transfers, setTransfers] = useState<Transfer[]>(() => transferStorage.load());
+  const [hidden, setHidden] = useState(() => hideStorage.load());
+  const [last, setLast] = useState<LastUsed>(loadLast);
+  const [theme, setTheme] = useTheme();
+  const pwa = usePwaInstall();
+  const [backup, setBackup] = useState<{ last: number | null; snooze: number }>(() => {
+    const b = backupStorage.load();
+    return { last: typeof b.last === "number" ? b.last : null, snooze: typeof b.snooze === "number" ? b.snooze : 0 };
+  });
+  // panduan awal hanya untuk pengguna baru (belum ada transaksi dan belum pernah selesai/lewati)
+  const [onboard, setOnboard] = useState(() => !onboardStorage.load() && init.tx.length === 0);
+
+  const [page, setPage] = useState<Page>("home");
+  const [sheet, setSheet] = useState<Sheet>(null);
   const [editing, setEditing] = useState<Transaction | null>(null);
-  const [undo, setUndo] = useState<Transaction | null>(null);
+  const [prefill, setPrefill] = useState<Partial<Transaction> | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
   const [month, setMonth] = useState(() => today().slice(0, 7));
+  const [filter, setFilter] = useState<"all" | TxType>("all");
+  const [q, setQ] = useState("");
 
   useEffect(() => txStorage.save(tx), [tx]);
   useEffect(() => budgetStorage.save(budgets), [budgets]);
   useEffect(() => recurringStorage.save(recs), [recs]);
   useEffect(() => categoryStorage.save(cats), [cats]);
-  useEffect(() => hideStorage.save(hidden), [hidden]);
   useEffect(() => walletStorage.save(wallets), [wallets]);
   useEffect(() => transferStorage.save(transfers), [transfers]);
+  useEffect(() => hideStorage.save(hidden), [hidden]);
+  useEffect(() => lastStorage.save(last), [last]);
+  useEffect(() => { if (!onboard) onboardStorage.save(true); }, [onboard]);
+  useEffect(() => backupStorage.save(backup), [backup]);
   useEffect(() => {
-    if (!undo) return;
-    const id = setTimeout(() => setUndo(null), 5000);
+    // pintasan "Tambah transaksi" dari ikon di layar utama (?add=1)
+    if (new URLSearchParams(window.location.search).get("add")) {
+      setSheet("tx");
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(id);
-  }, [undo]);
+  }, [toast]);
 
-  const mk = today().slice(0, 7);
-  const { inc, exp, monthExp } = useMemo(() => summarize(tx, month), [tx, month]);
+  /* ---------- data turunan ---------- */
+  const td = today();
+  const mk = td.slice(0, 7);
+  const cur = useMemo(() => summarize(tx, mk), [tx, mk]); // bulan berjalan (Beranda)
+  const sel = useMemo(() => summarize(tx, month), [tx, month]); // bulan terpilih (Transaksi, Anggaran)
   const trend = useMemo(() => monthTrend(tx, month), [tx, month]);
-  const monthItems = Object.entries(monthExp).sort((a, b) => b[1] - a[1]);
-  const monthTotal = monthItems.reduce((sum, [, v]) => sum + v, 0);
-  const list = tx.filter((t) => t.date.slice(0, 7) === month && (tab === "all" || t.type === tab));
+  const selItems = Object.entries(sel.monthExp).sort((a, b) => b[1] - a[1]);
+  const selTotal = selItems.reduce((sum, [, v]) => sum + v, 0);
   const budgetList = Object.entries(budgets);
-  const warns = month === mk ? budgetList.filter(([c, b]) => (monthExp[c] ?? 0) / b >= 0.8) : [];
   const totalBudget = budgetList.reduce((sum, [, b]) => sum + b, 0);
-  const totalSpent = budgetList.reduce((sum, [c]) => sum + (monthExp[c] ?? 0), 0);
-  const totalRatio = totalBudget > 0 ? totalSpent / totalBudget : 0;
+  const selSpent = budgetList.reduce((sum, [c]) => sum + (sel.monthExp[c] ?? 0), 0);
+  const selRatio = totalBudget > 0 ? selSpent / totalBudget : 0;
+  const warns = budgetList.filter(([c, b]) => (cur.monthExp[c] ?? 0) / b >= 0.8);
 
   const balances = useMemo(() => walletBalances(wallets, tx, transfers), [wallets, tx, transfers]);
   const totalBalance = Object.values(balances).reduce((a, b) => a + b, 0);
-  const money = (n: number) => (hidden ? "Rp ••••••" : rp(n));
-  const wName = (id: number) => wallets.find((w) => w.id === id)?.name ?? "?";
+  const usage = useMemo(() => {
+    const m: Record<string, number> = {};
+    tx.forEach((t) => { const k = `${t.type}:${t.category}`; m[k] = (m[k] ?? 0) + 1; });
+    return m;
+  }, [tx]);
   const used = useMemo(() => {
     const u = new Set<number>();
     tx.forEach((t) => u.add(walletIdOf(t, wallets)));
@@ -82,6 +122,42 @@ export default function App() {
     transfers.forEach((t) => { u.add(t.from); u.add(t.to); });
     return u;
   }, [tx, recs, transfers, wallets]);
+
+  // Batas harian: sisa anggaran bulan ini dibagi sisa hari (termasuk hari ini)
+  const now = new Date();
+  const daysLeft = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+  const curSpent = budgetList.reduce((sum, [c]) => sum + (cur.monthExp[c] ?? 0), 0);
+  const todaySpent = tx.filter((t) => t.type === "expense" && t.date === td && budgets[t.category] !== undefined).reduce((sum, t) => sum + t.amount, 0);
+  const remaining = totalBudget - curSpent;
+  const allowance = (remaining + todaySpent) / daysLeft;
+  const leftToday = allowance - todaySpent;
+  const dayRatio = allowance > 0 ? todaySpent / allowance : todaySpent > 0 ? 2 : 0;
+
+  /* ---------- helper ---------- */
+  const money = (n: number) => (hidden ? "Rp ••••••" : rp(n));
+  const wName = (id: number) => wallets.find((w) => w.id === id)?.name ?? "?";
+  const go = (p: Page) => { setPage(p); window.scrollTo({ top: 0 }); };
+  const close = () => { setSheet(null); setEditing(null); setPrefill(null); };
+  const notify = (text: string, run: () => void) => setToast({ text, label: "Urungkan", run });
+  const sign = (t: { type: TxType }) => (t.type === "income" ? "+" : "−");
+
+  const addTx = (t: Transaction) => {
+    dispatch({ type: "add", tx: t });
+    setLast((l) => ({ type: t.type, category: { ...l.category, [t.type]: t.category }, walletId: t.walletId }));
+    notify(`Tercatat: ${t.note || t.category} ${sign(t)}${rp(t.amount)}`, () => dispatch({ type: "remove", id: t.id }));
+  };
+  const saveTx = (t: Transaction) => (editing ? dispatch({ type: "update", tx: t }) : addTx(t));
+  const removeTx = (t: Transaction) => {
+    dispatch({ type: "remove", id: t.id });
+    notify("Transaksi dihapus", () => dispatch({ type: "add", tx: t }));
+  };
+  const repeatTx = (t: Transaction) => addTx({ ...t, id: Date.now(), date: td });
+  const quickAdd = (r: QuickResult) =>
+    addTx({ id: Date.now(), type: r.type, amount: r.amount, category: r.category, note: r.note, date: r.date, walletId: r.walletId ?? wallets[0].id });
+  const quickDetail = (r: QuickResult) => {
+    setPrefill({ type: r.type, amount: r.amount || undefined, category: r.category, note: r.note, date: r.date, walletId: r.walletId });
+    setSheet("tx");
+  };
 
   const getJson = () => JSON.stringify({ version: 1, tx, budgets, recurring: recs, categories: cats, wallets, transfers }, null, 2);
   const doImport = (raw: unknown) => {
@@ -94,184 +170,337 @@ export default function App() {
     if (b.transfers) setTransfers(b.transfers);
     return b.tx.length;
   };
-  const close = () => { setSheet(null); setEditing(null); };
-  const remove = (t: Transaction) => { dispatch({ type: "remove", id: t.id }); setUndo(t); };
-  const saveTx = (t: Transaction) => (editing ? dispatch({ type: "update", tx: t }) : dispatch({ type: "add", tx: t }));
+
+  /* ---------- potongan UI ---------- */
+  const monthNav = (
+    <div className="mnav glass">
+      <button aria-label="Bulan sebelumnya" onClick={() => setMonth((m) => shiftMonth(m, -1))}>◀</button>
+      <b>{monthLabel(month)}</b>
+      <button aria-label="Bulan berikutnya" disabled={month >= mk} onClick={() => setMonth((m) => shiftMonth(m, 1))}>▶</button>
+    </div>
+  );
+
+  const txRow = (t: Transaction, withRepeat = false) => (
+    <div className="tx" key={t.id} onClick={() => setEditing(t)}>
+      <div className="ic">{icon(cats, t.type, t.category)}</div>
+      <div className="m">
+        <b>{t.note || t.category}</b>
+        <span>{t.category} · {fmtDate(t.date)}{wallets.length > 1 ? ` · ${wName(walletIdOf(t, wallets))}` : ""}</span>
+      </div>
+      <div className={`amt ${t.type === "income" ? "inc" : "exp"}`}>{sign(t)}{rp(t.amount)}</div>
+      {withRepeat && (
+        <button className="rep" aria-label="Catat ulang hari ini" title="Catat ulang hari ini" onClick={(e) => { e.stopPropagation(); repeatTx(t); }}>↻</button>
+      )}
+      <button className="del" aria-label="Hapus" onClick={(e) => { e.stopPropagation(); removeTx(t); }}>✕</button>
+    </div>
+  );
+
+  const remainingNote =
+    remaining + todaySpent <= 0
+      ? "Anggaran bulan ini sudah habis."
+      : leftToday < 0
+        ? `Melebihi batas harian ${money(Math.round(-leftToday))} · sisa ${daysLeft} hari`
+        : `Batas harian ${money(Math.round(allowance))} · terpakai ${money(todaySpent)} · sisa ${daysLeft} hari`;
+
+  const fabVisible = page === "home" || page === "tx";
+
+  // Pengingat cadangan: >30 hari sejak backup terakhir, atau belum pernah backup padahal sudah >=10 transaksi
+  const DAY = 86_400_000;
+  const nowMs = Date.now();
+  const needBackup = tx.length > 0 && nowMs > backup.snooze && (backup.last === null ? tx.length >= 10 : nowMs - backup.last > 30 * DAY);
+  const backupText =
+    backup.last === null
+      ? "Datamu belum pernah dicadangkan."
+      : `Terakhir dicadangkan ${Math.floor((nowMs - backup.last) / DAY)} hari lalu.`;
 
   return (
     <>
-      <div className="hd" style={{ marginBottom: 0 }}>
-        <h1>Lucidly</h1>
-        <button className="eye" aria-label="Atur tema" onClick={() => setSheet("theme")}><PaletteIcon /></button>
-      </div>
+      {page === "home" && (
+        <>
+          <h1>Lucidly</h1>
+          <QuickAdd cats={cats} wallets={wallets} last={last} onAdd={quickAdd} onDetail={quickDetail} />
 
-      <div className="mnav glass">
-        <button aria-label="Bulan sebelumnya" onClick={() => setMonth((m) => shiftMonth(m, -1))}>◀</button>
-        <b>{monthLabel(month)}</b>
-        <button aria-label="Bulan berikutnya" disabled={month >= mk} onClick={() => setMonth((m) => shiftMonth(m, 1))}>▶</button>
-      </div>
-
-      {warns.length > 0 && (
-        <div className="warn glass">
-          {warns.map(([c, b]) => {
-            const p = Math.round(((monthExp[c] ?? 0) / b) * 100);
-            return <div key={c}>{p > 100 ? "🚨" : "⚠️"} {c}: {p}% dari anggaran terpakai</div>;
-          })}
-        </div>
-      )}
-
-      <div className="hero glass">
-        <div className="hd" style={{ marginBottom: 0 }}>
-          <span className="lbl">Total saldo</span>
-          <button className="eye" aria-label={hidden ? "Tampilkan nominal" : "Sembunyikan nominal"} aria-pressed={hidden} onClick={() => setHidden((h) => !h)}>
-            <EyeIcon off={hidden} />
-          </button>
-        </div>
-        <div className="bal">{money(totalBalance)}</div>
-        <div className="row">
-          <div className="mini"><span className="lbl">Pemasukan</span><b className="inc">{money(inc)}</b></div>
-          <div className="mini"><span className="lbl">Pengeluaran</span><b className="exp">{money(exp)}</b></div>
-        </div>
-      </div>
-
-      <div className="sec glass">
-        <div className="hd">
-          <h2>Dompet</h2>
-          <div className="hdb">
-            <button className="lnk" disabled={wallets.length < 2} onClick={() => setSheet("transfer")}>Transfer</button>
-            <button className="lnk" onClick={() => setSheet("wallets")}>Kelola</button>
-          </div>
-        </div>
-        {wallets.map((w) => (
-          <div className="mrow" key={w.id}><span>{w.icon} {w.name}</span><b>{money(balances[w.id] ?? 0)}</b></div>
-        ))}
-        {transfers.length > 0 && (
-          <>
-            <div className="lbl" style={{ margin: "12px 0 2px" }}>Transfer terakhir</div>
-            {transfers.slice(0, 5).map((t) => (
-              <div className="mrow" key={t.id}>
-                <span className="lbl">{fmtDate(t.date)} · {wName(t.from)} → {wName(t.to)}</span>
-                <span>{rp(t.amount)} <button className="del" aria-label="Hapus transfer" onClick={() => setTransfers((x) => x.filter((y) => y.id !== t.id))}>✕</button></span>
+          {needBackup && (
+            <div className="warn glass">
+              <div>💾 {backupText} Data hanya tersimpan di browser ini.</div>
+              <div className="chips">
+                <button className="chip sm" onClick={() => setSheet("data")}>Cadangkan sekarang</button>
+                <button className="chip sm" onClick={() => setBackup((b) => ({ ...b, snooze: Date.now() + 7 * DAY }))}>Ingatkan nanti</button>
               </div>
-            ))}
-          </>
-        )}
-      </div>
+            </div>
+          )}
 
-      <div className="sec glass">
-        <div className="hd"><h2>Anggaran</h2><button className="lnk" onClick={() => setSheet("budget")}>Atur</button></div>
-        {budgetList.length > 0 && (
-          <div className="mini" style={{ marginBottom: 14 }}>
-            <div className="top" style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 6 }}>
-              <b>Total anggaran</b>
-              <span style={totalRatio > 1 ? { color: "var(--exp)" } : undefined}>{rp(totalSpent)} / {rp(totalBudget)}</span>
+          {warns.length > 0 && (
+            <div className="warn glass">
+              {warns.map(([c, b]) => {
+                const p = Math.round(((cur.monthExp[c] ?? 0) / b) * 100);
+                return <div key={c}>{p > 100 ? "🚨" : "⚠️"} {c}: {p}% dari anggaran terpakai</div>;
+              })}
             </div>
-            <div className="bar">
-              <i style={{ width: `${Math.min(100, Math.round(totalRatio * 100))}%`, background: totalRatio > 1 ? "var(--exp)" : totalRatio >= 0.8 ? "#ffb020" : "var(--acc)" }} />
+          )}
+
+          <div className="hero glass">
+            <div className="hd" style={{ marginBottom: 0 }}>
+              <span className="lbl">Total saldo</span>
+              <button className="eye" aria-label={hidden ? "Tampilkan nominal" : "Sembunyikan nominal"} aria-pressed={hidden} onClick={() => setHidden((h) => !h)}>
+                <EyeIcon off={hidden} />
+              </button>
             </div>
-            <div className="lbl" style={{ marginTop: 4 }}>
-              {totalRatio > 1 ? `Melebihi ${rp(totalSpent - totalBudget)}` : `Sisa ${rp(totalBudget - totalSpent)}`} · {Math.round(totalRatio * 100)}% terpakai
+            <div className="bal">{money(totalBalance)}</div>
+            <div className="row">
+              <div className="mini"><span className="lbl">Masuk bulan ini</span><b className="inc">{money(cur.inc)}</b></div>
+              <div className="mini"><span className="lbl">Keluar bulan ini</span><b className="exp">{money(cur.exp)}</b></div>
             </div>
           </div>
-        )}
-        {budgetList.length === 0 ? (
-          <div className="empty">Belum ada anggaran. Tekan Atur untuk menetapkan batas per kategori.</div>
-        ) : (
-          budgetList.map(([c, b]) => {
-            const s = monthExp[c] ?? 0;
-            const p = s / b;
-            const col = p > 1 ? "var(--exp)" : p >= 0.8 ? "#ffb020" : "var(--acc)";
-            return (
-              <div className="cat" key={c}>
-                <div className="top">
-                  <span>{icon(cats, "expense", c)} {c}</span>
-                  <span style={p > 1 ? { color: "var(--exp)" } : undefined}>{rp(s)} / {rp(b)}</span>
-                </div>
-                <div className="bar"><i style={{ width: `${Math.min(100, Math.round(p * 100))}%`, background: col }} /></div>
-                <div className="lbl" style={{ marginTop: 4 }}>{p > 1 ? `Melebihi ${rp(s - b)}` : `Sisa ${rp(b - s)}`}</div>
+
+          {budgetList.length === 0 ? (
+            <div className="sec glass">
+              <div className="hd"><h2>Batas harian</h2><button className="lnk" onClick={() => go("budget")}>Atur anggaran</button></div>
+              <div className="lbl">Tetapkan anggaran bulanan untuk melihat berapa yang boleh dihabiskan setiap hari.</div>
+            </div>
+          ) : (
+            <div className="sec glass daily">
+              <div className="lbl">Boleh dihabiskan hari ini</div>
+              <div className="big" style={leftToday < 0 ? { color: "var(--exp)" } : undefined}>{money(Math.max(0, Math.round(leftToday)))}</div>
+              <div className="bar">
+                <i style={{ width: `${Math.min(100, Math.round(dayRatio * 100))}%`, background: dayRatio > 1 ? "var(--exp)" : dayRatio >= 0.8 ? "#ffb020" : "var(--acc)" }} />
               </div>
-            );
-          })
-        )}
-      </div>
+              <div className="lbl" style={{ marginTop: 6 }}>{remainingNote}</div>
+            </div>
+          )}
 
-      <div className="sec glass">
-        <h2>Tren 6 bulan</h2>
-        <div className="legend"><span className="inc">● Masuk</span><span className="exp">● Keluar</span></div>
-        <Trend data={trend} />
-      </div>
-
-      {monthItems.length > 0 && (
-        <div className="sec glass">
-          <h2>Komposisi pengeluaran</h2>
-          <div className="dn">
-            <Donut items={monthItems} total={monthTotal} />
-            <div className="lg">
-              {monthItems.map(([c, v], i) => (
-                <div key={c}><i style={{ background: PALETTE[i % PALETTE.length] }} />{c} {Math.round((v / monthTotal) * 100)}%</div>
+          {wallets.length > 1 && (
+            <div className="sec glass">
+              <div className="hd">
+                <h2>Dompet</h2>
+                <button className="lnk" onClick={() => setSheet("transfer")}>Transfer</button>
+              </div>
+              {wallets.map((w) => (
+                <div className="mrow" key={w.id}><span>{w.icon} {w.name}</span><b>{money(balances[w.id] ?? 0)}</b></div>
               ))}
             </div>
+          )}
+
+          <div className="sec glass">
+            <div className="hd"><h2>Terbaru</h2>{tx.length > 5 && <button className="lnk" onClick={() => go("tx")}>Lihat semua</button>}</div>
+            {tx.length === 0 ? (
+              <div className="empty">Belum ada transaksi. Ketik di kolom catat cepat, misalnya “kopi 20rb”, atau tekan +.</div>
+            ) : (
+              tx.slice(0, 5).map((t) => txRow(t, true))
+            )}
           </div>
+        </>
+      )}
+
+      {page === "tx" && (
+        <>
+          <h1>Transaksi</h1>
+          {monthNav}
+          <div className="row" style={{ marginBottom: 14 }}>
+            <div className="mini"><span className="lbl">Pemasukan</span><b className="inc">{money(sel.inc)}</b></div>
+            <div className="mini"><span className="lbl">Pengeluaran</span><b className="exp">{money(sel.exp)}</b></div>
+          </div>
+          <div className="sec glass">
+            <input className="search" type="search" placeholder="Cari catatan atau kategori" aria-label="Cari transaksi" value={q} onChange={(e) => setQ(e.target.value)} />
+            <div className="seg">
+              {([["all", "Semua"], ["income", "Masuk"], ["expense", "Keluar"]] as const).map(([k, l]) => (
+                <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
+              ))}
+            </div>
+            {(() => {
+              const needle = q.trim().toLowerCase();
+              const list = tx.filter(
+                (t) =>
+                  t.date.slice(0, 7) === month &&
+                  (filter === "all" || t.type === filter) &&
+                  (!needle || `${t.note} ${t.category}`.toLowerCase().includes(needle)),
+              );
+              return list.length === 0 ? (
+                <div className="empty">{needle ? "Tidak ada transaksi yang cocok." : "Belum ada transaksi di bulan ini. Tekan + untuk mulai mencatat."}</div>
+              ) : (
+                list.map((t) => txRow(t))
+              );
+            })()}
+          </div>
+        </>
+      )}
+
+      {page === "budget" && (
+        <>
+          <h1>Anggaran</h1>
+          {monthNav}
+          <div className="sec glass">
+            <div className="hd"><h2>Anggaran bulanan</h2><button className="lnk" onClick={() => setSheet("budget")}>Atur</button></div>
+            {budgetList.length > 0 && (
+              <div className="mini" style={{ marginBottom: 14 }}>
+                <div className="top" style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 6 }}>
+                  <b>Total anggaran</b>
+                  <span style={selRatio > 1 ? { color: "var(--exp)" } : undefined}>{rp(selSpent)} / {rp(totalBudget)}</span>
+                </div>
+                <div className="bar">
+                  <i style={{ width: `${Math.min(100, Math.round(selRatio * 100))}%`, background: selRatio > 1 ? "var(--exp)" : selRatio >= 0.8 ? "#ffb020" : "var(--acc)" }} />
+                </div>
+                <div className="lbl" style={{ marginTop: 4 }}>
+                  {selRatio > 1 ? `Melebihi ${rp(selSpent - totalBudget)}` : `Sisa ${rp(totalBudget - selSpent)}`} · {Math.round(selRatio * 100)}% terpakai
+                </div>
+              </div>
+            )}
+            {budgetList.length === 0 ? (
+              <div className="empty">Belum ada anggaran. Tekan Atur untuk menetapkan batas per kategori.</div>
+            ) : (
+              budgetList.map(([c, b]) => {
+                const s = sel.monthExp[c] ?? 0;
+                const p = s / b;
+                return (
+                  <div className="cat" key={c}>
+                    <div className="top">
+                      <span>{icon(cats, "expense", c)} {c}</span>
+                      <span style={p > 1 ? { color: "var(--exp)" } : undefined}>{rp(s)} / {rp(b)}</span>
+                    </div>
+                    <div className="bar"><i style={{ width: `${Math.min(100, Math.round(p * 100))}%`, background: p > 1 ? "var(--exp)" : p >= 0.8 ? "#ffb020" : "var(--acc)" }} /></div>
+                    <div className="lbl" style={{ marginTop: 4 }}>{p > 1 ? `Melebihi ${rp(s - b)}` : `Sisa ${rp(b - s)}`}</div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {selItems.length > 0 && (
+            <div className="sec glass">
+              <h2>Komposisi pengeluaran</h2>
+              <div className="dn">
+                <Donut items={selItems} total={selTotal} />
+                <div className="lg">
+                  {selItems.map(([c, v], i) => (
+                    <div key={c}><i style={{ background: PALETTE[i % PALETTE.length] }} />{c} {Math.round((v / selTotal) * 100)}%</div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="sec glass">
+            <h2>Tren 6 bulan</h2>
+            <div className="legend"><span className="inc">● Masuk</span><span className="exp">● Keluar</span></div>
+            <Trend data={trend} />
+          </div>
+        </>
+      )}
+
+      {page === "settings" && (
+        <>
+          <h1>Pengaturan</h1>
+
+          {!pwa.installed && (
+            <div className="sec glass">
+              <div className="hd"><h2>Pasang aplikasi</h2>{pwa.canInstall && <button className="lnk" onClick={pwa.install}>Pasang</button>}</div>
+              <div className="lbl">
+                {pwa.canInstall
+                  ? "Pasang Lucidly ke layar utama agar terbuka seperti aplikasi dan bisa dipakai offline."
+                  : pwa.ios
+                    ? "Di iPhone atau iPad: ketuk tombol Bagikan, lalu pilih Tambah ke Layar Utama."
+                    : "Buka menu browser, lalu pilih Instal aplikasi atau Tambahkan ke layar utama."}
+              </div>
+            </div>
+          )}
+
+          <div className="sec glass">
+            <div className="hd"><h2>Tampilan</h2><button className="lnk" onClick={() => setSheet("theme")}>Atur tema</button></div>
+            <div className="lbl">Mode, warna, dan efek kaca.</div>
+          </div>
+
+          <div className="sec glass">
+            <div className="hd">
+              <h2>Dompet</h2>
+              <div className="hdb">
+                <button className="lnk" disabled={wallets.length < 2} onClick={() => setSheet("transfer")}>Transfer</button>
+                <button className="lnk" onClick={() => setSheet("wallets")}>Kelola</button>
+              </div>
+            </div>
+            {wallets.map((w) => (
+              <div className="mrow" key={w.id}><span>{w.icon} {w.name}</span><b>{money(balances[w.id] ?? 0)}</b></div>
+            ))}
+            {transfers.length > 0 && (
+              <>
+                <div className="lbl" style={{ margin: "12px 0 2px" }}>Transfer terakhir</div>
+                {transfers.slice(0, 5).map((t) => (
+                  <div className="mrow" key={t.id}>
+                    <span className="lbl">{fmtDate(t.date)} · {wName(t.from)} → {wName(t.to)}</span>
+                    <span>{rp(t.amount)} <button className="del" aria-label="Hapus transfer" onClick={() => setTransfers((x) => x.filter((y) => y.id !== t.id))}>✕</button></span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+
+          <div className="sec glass">
+            <div className="hd"><h2>Kategori</h2><button className="lnk" onClick={() => setSheet("cats")}>Kelola</button></div>
+            <div className="lbl">Tambah atau hapus kategori pengeluaran dan pemasukan.</div>
+          </div>
+
+          <div className="sec glass">
+            <div className="hd"><h2>Transaksi berulang</h2><button className="lnk" onClick={() => setSheet("rec")}>Tambah</button></div>
+            {recs.length === 0 ? (
+              <div className="empty">Belum ada. Cocok untuk gaji, sewa, atau langganan bulanan.</div>
+            ) : (
+              recs.map((r) => (
+                <div className="tx" key={r.id}>
+                  <div className="ic">{icon(cats, r.type, r.category)}</div>
+                  <div className="m"><b>{r.note || r.category}</b><span>Setiap tanggal {r.day}</span></div>
+                  <div className={`amt ${r.type === "income" ? "inc" : "exp"}`}>{rp(r.amount)}</div>
+                  <button className="del" aria-label="Hapus" onClick={() => setRecs((x) => x.filter((y) => y.id !== r.id))}>✕</button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="sec glass">
+            <div className="hd"><h2>Cadangan data</h2><button className="lnk" onClick={() => setSheet("data")}>Ekspor / Impor</button></div>
+            <div className="lbl">
+              Simpan salinan JSON agar data aman jika cache browser dibersihkan.{" "}
+              {backup.last ? `Terakhir dicadangkan ${new Date(backup.last).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}.` : "Belum pernah dicadangkan."}
+            </div>
+          </div>
+        </>
+      )}
+
+      {fabVisible && <button className="fab" aria-label="Tambah transaksi" onClick={() => setSheet("tx")}>+</button>}
+      <TabBar page={page} onChange={go} />
+
+      {toast && (
+        <div className="toast glass" role="status">
+          <span>{toast.text}</span>
+          <button onClick={() => { toast.run(); setToast(null); }}>{toast.label}</button>
         </div>
       )}
 
-      <div className="sec glass">
-        <h2>Riwayat</h2>
-        <div className="seg">
-          {([["all", "Semua"], ["income", "Masuk"], ["expense", "Keluar"]] as const).map(([k, l]) => (
-            <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>
-          ))}
-        </div>
-        {list.length === 0 ? (
-          <div className="empty">Belum ada transaksi di bulan ini. Tekan + untuk mulai mencatat.</div>
-        ) : (
-          list.map((t) => (
-            <div className="tx" key={t.id} onClick={() => setEditing(t)}>
-              <div className="ic">{icon(cats, t.type, t.category)}</div>
-              <div className="m"><b>{t.note || t.category}</b><span>{t.category} · {fmtDate(t.date)}{wallets.length > 1 ? ` · ${wName(walletIdOf(t, wallets))}` : ""}</span></div>
-              <div className={`amt ${t.type === "income" ? "inc" : "exp"}`}>{t.type === "income" ? "+" : "−"}{rp(t.amount)}</div>
-              <button className="del" aria-label="Hapus" onClick={(e) => { e.stopPropagation(); remove(t); }}>✕</button>
-            </div>
-          ))
-        )}
-      </div>
-
-      <div className="sec glass">
-        <div className="hd"><h2>Transaksi berulang</h2><button className="lnk" onClick={() => setSheet("rec")}>Tambah</button></div>
-        {recs.length === 0 ? (
-          <div className="empty">Belum ada. Cocok untuk gaji, sewa, atau langganan bulanan.</div>
-        ) : (
-          recs.map((r) => (
-            <div className="tx" key={r.id}>
-              <div className="ic">{icon(cats, r.type, r.category)}</div>
-              <div className="m"><b>{r.note || r.category}</b><span>Setiap tanggal {r.day}</span></div>
-              <div className={`amt ${r.type === "income" ? "inc" : "exp"}`}>{rp(r.amount)}</div>
-              <button className="del" aria-label="Hapus" onClick={() => setRecs((x) => x.filter((y) => y.id !== r.id))}>✕</button>
-            </div>
-          ))
-        )}
-      </div>
-
-      <div className="sec glass">
-        <div className="hd"><h2>Kategori</h2><button className="lnk" onClick={() => setSheet("cats")}>Kelola</button></div>
-        <div className="lbl">Tambah atau hapus kategori pengeluaran dan pemasukan.</div>
-      </div>
-
-      <div className="sec glass">
-        <div className="hd"><h2>Cadangan data</h2><button className="lnk" onClick={() => setSheet("data")}>Ekspor / Impor</button></div>
-        <div className="lbl">Simpan salinan JSON agar data aman jika cache browser dibersihkan.</div>
-      </div>
-
-      <button className="fab" aria-label="Tambah transaksi" onClick={() => setSheet("tx")}>+</button>
-
-      {undo && (
-        <div className="toast glass">
-          <span>Transaksi dihapus</span>
-          <button onClick={() => { dispatch({ type: "add", tx: undo }); setUndo(null); }}>Urungkan</button>
-        </div>
+      {onboard && (
+        <Onboarding
+          cats={cats}
+          wallet={wallets[0]}
+          onSkip={() => setOnboard(false)}
+          onDone={(r) => {
+            setWallets((w) => [{ ...r.wallet, id: w[0].id }, ...w.slice(1)]);
+            setBudgets(r.budgets);
+            setOnboard(false);
+            navigator.storage?.persist?.().catch(() => {}); // minta browser agar tidak menghapus data otomatis
+          }}
+        />
       )}
 
-      {(sheet === "tx" || editing) && <TxForm key={editing?.id ?? "new"} initial={editing ?? undefined} cats={cats} wallets={wallets} onSave={saveTx} onClose={close} />}
+      {(sheet === "tx" || editing) && (
+        <TxForm
+          key={editing?.id ?? (prefill ? "prefill" : "new")}
+          initial={editing ?? undefined}
+          prefill={prefill ?? undefined}
+          cats={cats}
+          wallets={wallets}
+          usage={usage}
+          last={last}
+          onSave={saveTx}
+          onClose={close}
+        />
+      )}
       {sheet === "budget" && (
         <BudgetForm
           cats={cats}
@@ -281,7 +510,7 @@ export default function App() {
         />
       )}
       {sheet === "rec" && <RecForm cats={cats} wallets={wallets} onSave={(r) => setRecs((x) => [...x, r])} onClose={close} />}
-      {sheet === "data" && <DataSheet getJson={getJson} onImport={doImport} onClose={close} />}
+      {sheet === "data" && <DataSheet getJson={getJson} onImport={doImport} onBackedUp={() => setBackup((b) => ({ ...b, last: Date.now() }))} onClose={close} />}
       {sheet === "cats" && <CategorySheet cats={cats} onChange={setCats} onClose={close} />}
       {sheet === "theme" && <ThemeSheet theme={theme} onChange={setTheme} onClose={close} />}
       {sheet === "wallets" && <WalletSheet wallets={wallets} balances={balances} used={used} onChange={setWallets} onClose={close} />}
