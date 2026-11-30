@@ -1,0 +1,90 @@
+import type { Categories, LastUsed, TxType, Wallet } from "../types";
+import { daysAgo, today } from "./domain";
+
+export interface QuickResult {
+  amount: number; // 0 = nominal belum terbaca
+  note: string;
+  type: TxType;
+  category: string;
+  date: string;
+  walletId?: number;
+}
+
+const INCOME_WORDS = ["gaji", "bonus", "thr", "terima", "diterima", "dapat", "masuk", "pemasukan", "dividen", "bunga", "cashback", "komisi", "refund", "untung"];
+
+// Kata kunci untuk kategori bawaan. Nama kategori buatan user dicocokkan langsung lewat namanya.
+const KEYWORDS: Record<string, string[]> = {
+  Makan: ["makan", "minum", "kopi", "bakso", "nasi", "sarapan", "jajan", "resto", "warung", "gofood", "grabfood", "ayam", "mie", "teh", "snack", "kantin", "lunch", "dinner"],
+  Transport: ["bensin", "ojek", "grab", "gojek", "tol", "parkir", "bus", "kereta", "krl", "angkot", "transport", "taksi", "bbm", "pertamax"],
+  Belanja: ["belanja", "beli", "indomaret", "alfamart", "shopee", "tokopedia", "baju", "sepatu", "supermarket"],
+  Tagihan: ["listrik", "pln", "air", "wifi", "internet", "pulsa", "kos", "sewa", "cicilan", "tagihan", "bpjs", "token", "paket data"],
+  Hiburan: ["nonton", "film", "bioskop", "game", "netflix", "spotify", "konser", "wisata", "liburan"],
+  Gaji: ["gaji"],
+  Bonus: ["bonus", "thr"],
+  Investasi: ["dividen", "bunga", "investasi", "saham", "reksa"],
+};
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const hasWord = (text: string, w: string) => new RegExp(`(^|[^a-z0-9])${esc(w)}($|[^a-z0-9])`).test(text);
+
+// 35rb, 35k, 1,5jt, 2 juta, Rp 35.000, 35000
+const AMOUNT = /(rp\.?\s*)?(\d+(?:[.,]\d+)*)\s*(rb|ribu|k|jt|juta)?(?![a-z0-9])/gi;
+
+/** Mengubah satu kalimat ("makan siang 35rb kemarin") menjadi data transaksi. */
+export function parseQuick(input: string, cats: Categories, wallets: Wallet[], last?: LastUsed): QuickResult {
+  const s = input.trim();
+  const lower = s.toLowerCase();
+
+  // 1. nominal: pilih kecocokan paling meyakinkan (ada rb/jt/Rp, atau minimal 4 digit)
+  let best: { idx: number; len: number; value: number; score: number } | null = null;
+  for (const m of s.matchAll(AMOUNT)) {
+    const raw = m[2];
+    const suf = (m[3] ?? "").toLowerCase();
+    let value: number;
+    if (suf) value = parseFloat(raw.replace(",", ".")) * (suf === "jt" || suf === "juta" ? 1_000_000 : 1_000);
+    else value = Number(raw.replace(/[.,]/g, ""));
+    if (!isFinite(value) || value <= 0) continue;
+    const score = suf || m[1] ? 3 : raw.replace(/[.,]/g, "").length >= 4 ? 2 : 1;
+    if (!best || score >= best.score) best = { idx: m.index ?? 0, len: m[0].length, value: Math.round(value), score };
+  }
+  let rest = best ? s.slice(0, best.idx) + " " + s.slice(best.idx + best.len) : s;
+
+  // 2. tanggal
+  let date = today();
+  const dayRules: [RegExp, number][] = [[/\bkemarin lusa\b/i, 2], [/\bkemarin\b/i, 1], [/\b(hari ini|tadi|barusan)\b/i, 0]];
+  for (const [re, n] of dayRules) {
+    if (re.test(rest)) {
+      date = daysAgo(n);
+      rest = rest.replace(re, " ");
+      break;
+    }
+  }
+
+  // 3. dompet (disebut namanya), jika tidak pakai dompet terakhir
+  let walletId: number | undefined;
+  for (const w of wallets) {
+    const nm = w.name.trim().toLowerCase();
+    if (nm.length >= 2 && hasWord(lower, nm)) {
+      walletId = w.id;
+      rest = rest.replace(new RegExp(`\\b(?:pakai|pake|via|dari|dengan)?\\s*${esc(nm)}\\b`, "i"), " ");
+      break;
+    }
+  }
+  if (walletId === undefined && last?.walletId !== undefined && wallets.some((w) => w.id === last.walletId)) walletId = last.walletId;
+
+  // 4. jenis dan kategori
+  const type: TxType = INCOME_WORDS.some((w) => hasWord(lower, w)) ? "income" : "expense";
+  const list = cats[type];
+  const category =
+    list.find((c) => hasWord(lower, c[0].toLowerCase()))?.[0] ??
+    list.find((c) => (KEYWORDS[c[0]] ?? []).some((k) => hasWord(lower, k)))?.[0] ??
+    list.find((c) => c[0] === "Lainnya")?.[0] ??
+    list[0]?.[0] ??
+    "Lainnya";
+
+  // 5. catatan = sisa kalimat
+  let note = rest.replace(/\s+/g, " ").trim();
+  if (note) note = note[0].toUpperCase() + note.slice(1);
+
+  return { amount: best?.value ?? 0, note, type, category, date, walletId };
+}

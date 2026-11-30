@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import type { Categories, Recurring, Transaction, TxType, Wallet } from "../types";
-import { prevMonth, today, walletIdOf } from "../lib/domain";
+import type { Categories, LastUsed, Recurring, Transaction, TxType, Wallet } from "../types";
+import { daysAgo, prevMonth, today, walletIdOf } from "../lib/domain";
 
 export function Sheet({ title, onClose, children, live }: { title: string; onClose: () => void; children: ReactNode; live?: boolean }) {
   return (
@@ -69,15 +69,33 @@ export function WalletSelect({ wallets, value, onChange }: { wallets: Wallet[]; 
   );
 }
 
-export function TxForm({ initial, cats, wallets, onSave, onClose }: { initial?: Transaction; cats: Categories; wallets: Wallet[]; onSave: (t: Transaction) => void; onClose: () => void }) {
-  const [type, setType] = useState<TxType>(initial?.type ?? "expense");
-  const [amount, setAmount] = useState(initial ? String(initial.amount) : "");
-  const [category, setCategory] = useState(initial?.category ?? cats.expense[0]?.[0] ?? "Lainnya");
-  const [note, setNote] = useState(initial?.note ?? "");
-  const [date, setDate] = useState(initial?.date ?? today());
-  const [walletId, setWalletId] = useState(walletIdOf(initial ?? {}, wallets));
+export function TxForm({ initial, prefill, cats, wallets, usage, last, onSave, onClose }: {
+  initial?: Transaction;
+  prefill?: Partial<Transaction>;
+  cats: Categories;
+  wallets: Wallet[];
+  usage: Record<string, number>;
+  last: LastUsed;
+  onSave: (t: Transaction) => void;
+  onClose: () => void;
+}) {
+  const base = initial ?? prefill;
+  const defCat = (t: TxType) => {
+    const l = last.category[t];
+    return l && cats[t].some((c) => c[0] === l) ? l : cats[t][0]?.[0] ?? "Lainnya";
+  };
+  const t0: TxType = base?.type ?? last.type;
+  const [type, setType] = useState<TxType>(t0);
+  const [amount, setAmount] = useState(base?.amount ? String(base.amount) : "");
+  const [category, setCategory] = useState(base?.category ?? defCat(t0));
+  const [note, setNote] = useState(base?.note ?? "");
+  const [date, setDate] = useState(base?.date ?? today());
+  const [walletId, setWalletId] = useState(walletIdOf(base ?? { walletId: last.walletId }, wallets));
   const ok = Number(amount) > 0;
-  const pick = (t: TxType) => { setType(t); setCategory(cats[t][0]?.[0] ?? "Lainnya"); };
+  const pick = (t: TxType) => { setType(t); setCategory(defCat(t)); };
+  // kategori yang paling sering dipakai tampil paling depan
+  const list = [...cats[type]].sort((a, b) => (usage[`${type}:${b[0]}`] ?? 0) - (usage[`${type}:${a[0]}`] ?? 0));
+  const missing = !!category && !list.some((c) => c[0] === category);
   const submit = () => {
     if (!ok) return;
     onSave({ id: initial?.id ?? Date.now(), type, amount: Math.round(Number(amount)), category, note: note.trim(), date, walletId });
@@ -87,10 +105,31 @@ export function TxForm({ initial, cats, wallets, onSave, onClose }: { initial?: 
     <Sheet title={initial ? "Edit transaksi" : "Transaksi baru"} onClose={onClose}>
       <TypeSeg type={type} onPick={pick} />
       <Field label="Jumlah (Rp)"><AmountInput value={amount} onChange={setAmount} autoFocus /></Field>
-      <Field label="Kategori"><CatSelect cats={cats} type={type} value={category} onChange={setCategory} /></Field>
-      <Field label="Dompet"><WalletSelect wallets={wallets} value={walletId} onChange={setWalletId} /></Field>
+      <Field label="Kategori">
+        <div className="chips">
+          {missing && <button type="button" className="chip on">💸 {category}</button>}
+          {list.map(([c, i]) => (
+            <button key={c} type="button" className={`chip${category === c ? " on" : ""}`} onClick={() => setCategory(c)}>{i} {c}</button>
+          ))}
+        </div>
+      </Field>
+      {wallets.length > 1 && (
+        <Field label="Dompet">
+          <div className="chips">
+            {wallets.map((w) => (
+              <button key={w.id} type="button" className={`chip${walletId === w.id ? " on" : ""}`} onClick={() => setWalletId(w.id)}>{w.icon} {w.name}</button>
+            ))}
+          </div>
+        </Field>
+      )}
       <Field label="Catatan"><input type="text" placeholder="Opsional" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-      <Field label="Tanggal"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+      <Field label="Tanggal">
+        <div className="chips">
+          <button type="button" className={`chip${date === today() ? " on" : ""}`} onClick={() => setDate(today())}>Hari ini</button>
+          <button type="button" className={`chip${date === daysAgo(1) ? " on" : ""}`} onClick={() => setDate(daysAgo(1))}>Kemarin</button>
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+        </div>
+      </Field>
       <button className="go" disabled={!ok} onClick={submit}>Simpan</button>
     </Sheet>
   );
@@ -143,12 +182,12 @@ export function BudgetForm({ cats, budgets, onSave, onClose }: { cats: Categorie
   );
 }
 
-export function DataSheet({ getJson, onImport, onClose }: { getJson: () => string; onImport: (raw: unknown) => number; onClose: () => void }) {
+export function DataSheet({ getJson, onImport, onBackedUp, onClose }: { getJson: () => string; onImport: (raw: unknown) => number; onBackedUp: () => void; onClose: () => void }) {
   const [text, setText] = useState(getJson);
   const [msg, setMsg] = useState("");
   const copy = () => {
     navigator.clipboard.writeText(text).then(
-      () => setMsg("Tersalin ke clipboard."),
+      () => { setMsg("Tersalin ke clipboard."); onBackedUp(); },
       () => setMsg("Salin manual: pilih teks lalu Ctrl/Cmd+C."),
     );
   };
@@ -159,6 +198,7 @@ export function DataSheet({ getJson, onImport, onClose }: { getJson: () => strin
     a.download = `lucidly-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    onBackedUp();
   };
   const importText = (s: string) => {
     try { setMsg(`Berhasil mengimpor ${onImport(JSON.parse(s))} transaksi.`); }
