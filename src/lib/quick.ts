@@ -88,3 +88,17 @@ export function parseQuick(input: string, cats: Categories, wallets: Wallet[], l
 
   return { amount: best?.value ?? 0, note, type, category, date, walletId };
 }
+
+/**
+ * Memberi titik ribuan pada angka polos saat mengetik: "makan 35000" -> "makan 35.000".
+ * Angka berakhiran huruf (35rb, 1.5jt, 2k) dan angka kurang dari 4 digit dibiarkan.
+ */
+export function formatQuick(text: string): string {
+  return text.replace(/\d[\d.]*/g, (tok, off: number, all: string) => {
+    if (/[a-z]/i.test(all[off + tok.length] ?? "")) return tok;
+    const trailingDot = tok.endsWith(".") ? "." : "";
+    const digits = tok.replace(/\./g, "");
+    if (digits.length < 4) return tok;
+    return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".") + trailingDot;
+  });
+}
