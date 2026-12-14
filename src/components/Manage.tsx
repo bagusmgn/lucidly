@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Categories, Transfer, TxType, Wallet } from "../types";
 import { CATEGORY_ICONS, rp, today, WALLET_ICONS } from "../lib/domain";
 import { AmountInput, Field, Sheet, WalletSelect } from "./Sheets";
+import { ProofPicker } from "./Proof";
 
 function IconSelect({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) {
   return (
@@ -102,10 +103,11 @@ export function TransferSheet({ wallets, onSave, onClose }: { wallets: Wallet[];
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const [date, setDate] = useState(today());
+  const [proofs, setProofs] = useState<string[]>([]);
   const ok = Number(amount) > 0 && from !== to;
   const submit = () => {
     if (!ok) return;
-    onSave({ id: Date.now(), from, to, amount: Math.round(Number(amount)), date, note: note.trim() });
+    onSave({ id: Date.now(), from, to, amount: Math.round(Number(amount)), date, note: note.trim(), proofs: proofs.length ? proofs : undefined });
     onClose();
   };
   return (
@@ -115,6 +117,7 @@ export function TransferSheet({ wallets, onSave, onClose }: { wallets: Wallet[];
       <Field label="Jumlah (Rp)"><AmountInput value={amount} onChange={setAmount} /></Field>
       <Field label="Catatan"><input type="text" placeholder="Opsional" value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       <Field label="Tanggal"><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+      <Field label="Bukti atau lampiran (opsional)"><ProofPicker value={proofs} onChange={setProofs} /></Field>
       <button className="go" disabled={!ok} onClick={submit}>Transfer</button>
       {from === to && <div className="msg">Pilih dompet asal dan tujuan yang berbeda.</div>}
     </Sheet>
