@@ -1,4 +1,4 @@
-import type { Budgets, Categories, LastUsed, Recurring, Transaction, Transfer, Wallet } from "../types";
+import type { Budgets, Categories, LastUsed, LastUsed, Recurring, Transaction, Transfer, Wallet } from "../types";
 import { CATS } from "./domain";
 
 // Adapter penyimpanan. Untuk pindah ke backend, ganti load/save dengan pemanggilan API.
@@ -48,3 +48,6 @@ export const lastStorage = createStore<LastUsed>("glass-finance:last:v1", () => 
 export const onboardStorage = createStore<boolean>("glass-finance:onboarded:v1", () => false, (v) => typeof v === "boolean");
 export const backupStorage = createStore<{ last: number | null; snooze: number }>("glass-finance:backup:v1", () => ({ last: null, snooze: 0 }), isObject);
 export const ocrStorage = createStore<boolean>("glass-finance:ocr:v1", () => true, (v) => typeof v === "boolean");
+export const lastStorage = createStore<LastUsed>("glass-finance:last:v1", () => ({ type: "expense", category: {} }), isObject);
+export const onboardStorage = createStore<boolean>("glass-finance:onboarded:v1", () => false, (v) => typeof v === "boolean");
+export const backupStorage = createStore<{ last: number | null; snooze: number }>("glass-finance:backup:v1", () => ({ last: null, snooze: 0 }), isObject);

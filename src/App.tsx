@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
-import type { Budgets, Categories, LastUsed, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
-import { backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, ocrStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
+import type { Budgets, Categories, LastUsed, LastUsed, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
+import { backupStorage, backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, onboardStorage, lastStorage, ocrStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
 import { fmtDate, icon, monthLabel, monthTrend, parseBackup, rp, runRecurring, shiftMonth, sortTx, summarize, today, walletBalances, walletIdOf } from "./lib/domain";
+import type { QuickResult } from "./lib/quick";
+import { useTheme } from "./lib/theme";
 import type { QuickResult } from "./lib/quick";
 import { useTheme } from "./lib/theme";
 import { Donut, PALETTE, Trend } from "./components/Charts";
@@ -15,6 +17,12 @@ import { Onboarding } from "./components/Onboarding";
 import { usePwaInstall } from "./lib/pwa";
 import { Lightbox, UsedProofs } from "./components/Proof";
 import { gcImages } from "./lib/images";
+import { ThemeSheet } from "./components/ThemeSheet";
+import { QuickAdd } from "./components/QuickAdd";
+import { TabBar, type Page } from "./components/TabBar";
+import { EyeIcon } from "./components/Icons";
+import { Onboarding } from "./components/Onboarding";
+import { usePwaInstall } from "./lib/pwa";
 
 type Action =
   | { type: "add"; tx: Transaction }
@@ -67,11 +75,26 @@ export default function App() {
 
   const [page, setPage] = useState<Page>("home");
   const [sheet, setSheet] = useState<Sheet>(null);
+  const [hidden, setHidden] = useState(() => hideStorage.load());
+  const [last, setLast] = useState<LastUsed>(loadLast);
+  const [theme, setTheme] = useTheme();
+  const pwa = usePwaInstall();
+  const [backup, setBackup] = useState<{ last: number | null; snooze: number }>(() => {
+    const b = backupStorage.load();
+    return { last: typeof b.last === "number" ? b.last : null, snooze: typeof b.snooze === "number" ? b.snooze : 0 };
+  });
+  // panduan awal hanya untuk pengguna baru (belum ada transaksi dan belum pernah selesai/lewati)
+  const [onboard, setOnboard] = useState(() => !onboardStorage.load() && init.tx.length === 0);
+
+  const [page, setPage] = useState<Page>("home");
+  const [sheet, setSheet] = useState<Sheet>(null);
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [prefill, setPrefill] = useState<Partial<Transaction> | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [lightbox, setLightbox] = useState<{ ids: string[]; index: number } | null>(null);
   const [month, setMonth] = useState(() => today().slice(0, 7));
+  const [filter, setFilter] = useState<"all" | TxType>("all");
+  const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | TxType>("all");
   const [q, setQ] = useState("");
 
@@ -96,6 +119,17 @@ export default function App() {
     }, 3000);
     return () => clearTimeout(id);
   }, [tx, transfers]);
+  useEffect(() => {
+    // pintasan "Tambah transaksi" dari ikon di layar utama (?add=1)
+    if (new URLSearchParams(window.location.search).get("add")) {
+      setSheet("tx");
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
+  useEffect(() => hideStorage.save(hidden), [hidden]);
+  useEffect(() => lastStorage.save(last), [last]);
+  useEffect(() => { if (!onboard) onboardStorage.save(true); }, [onboard]);
+  useEffect(() => backupStorage.save(backup), [backup]);
   useEffect(() => {
     // pintasan "Tambah transaksi" dari ikon di layar utama (?add=1)
     if (new URLSearchParams(window.location.search).get("add")) {
@@ -201,6 +235,42 @@ export default function App() {
     });
   const quickDetail = (r: QuickResult, proofs: string[]) => {
     setPrefill({ type: r.type, amount: r.amount || undefined, category: r.category, note: r.note, date: r.date, walletId: r.walletId, proofs });
+    setSheet("tx");
+  };
+
+  // Batas harian: sisa anggaran bulan ini dibagi sisa hari (termasuk hari ini)
+  const now = new Date();
+  const daysLeft = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+  const curSpent = budgetList.reduce((sum, [c]) => sum + (cur.monthExp[c] ?? 0), 0);
+  const todaySpent = tx.filter((t) => t.type === "expense" && t.date === td && budgets[t.category] !== undefined).reduce((sum, t) => sum + t.amount, 0);
+  const remaining = totalBudget - curSpent;
+  const allowance = (remaining + todaySpent) / daysLeft;
+  const leftToday = allowance - todaySpent;
+  const dayRatio = allowance > 0 ? todaySpent / allowance : todaySpent > 0 ? 2 : 0;
+
+  /* ---------- helper ---------- */
+  const money = (n: number) => (hidden ? "Rp ••••••" : rp(n));
+  const wName = (id: number) => wallets.find((w) => w.id === id)?.name ?? "?";
+  const go = (p: Page) => { setPage(p); window.scrollTo({ top: 0 }); };
+  const close = () => { setSheet(null); setEditing(null); setPrefill(null); };
+  const notify = (text: string, run: () => void) => setToast({ text, label: "Urungkan", run });
+  const sign = (t: { type: TxType }) => (t.type === "income" ? "+" : "−");
+
+  const addTx = (t: Transaction) => {
+    dispatch({ type: "add", tx: t });
+    setLast((l) => ({ type: t.type, category: { ...l.category, [t.type]: t.category }, walletId: t.walletId }));
+    notify(`Tercatat: ${t.note || t.category} ${sign(t)}${rp(t.amount)}`, () => dispatch({ type: "remove", id: t.id }));
+  };
+  const saveTx = (t: Transaction) => (editing ? dispatch({ type: "update", tx: t }) : addTx(t));
+  const removeTx = (t: Transaction) => {
+    dispatch({ type: "remove", id: t.id });
+    notify("Transaksi dihapus", () => dispatch({ type: "add", tx: t }));
+  };
+  const repeatTx = (t: Transaction) => addTx({ ...t, id: Date.now(), date: td });
+  const quickAdd = (r: QuickResult) =>
+    addTx({ id: Date.now(), type: r.type, amount: r.amount, category: r.category, note: r.note, date: r.date, walletId: r.walletId ?? wallets[0].id });
+  const quickDetail = (r: QuickResult) => {
+    setPrefill({ type: r.type, amount: r.amount || undefined, category: r.category, note: r.note, date: r.date, walletId: r.walletId });
     setSheet("tx");
   };
 
