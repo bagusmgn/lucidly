@@ -8,15 +8,17 @@ export interface QuickResult {
   category: string;
   date: string;
   walletId?: number;
+  hasDate?: boolean; // tanggal disebut eksplisit di kalimat
+  hasCategory?: boolean; // kategori dikenali dari kalimat (bukan tebakan bawaan)
 }
 
 const INCOME_WORDS = ["gaji", "bonus", "thr", "terima", "diterima", "dapat", "masuk", "pemasukan", "dividen", "bunga", "cashback", "komisi", "refund", "untung"];
 
 // Kata kunci untuk kategori bawaan. Nama kategori buatan user dicocokkan langsung lewat namanya.
 const KEYWORDS: Record<string, string[]> = {
-  Makan: ["makan", "minum", "kopi", "bakso", "nasi", "sarapan", "jajan", "resto", "warung", "gofood", "grabfood", "ayam", "mie", "teh", "snack", "kantin", "lunch", "dinner"],
-  Transport: ["bensin", "ojek", "grab", "gojek", "tol", "parkir", "bus", "kereta", "krl", "angkot", "transport", "taksi", "bbm", "pertamax"],
-  Belanja: ["belanja", "beli", "indomaret", "alfamart", "shopee", "tokopedia", "baju", "sepatu", "supermarket"],
+  Makan: ["makan", "minum", "kopi", "bakso", "nasi", "sarapan", "jajan", "resto", "warung", "gofood", "grabfood", "ayam", "mie", "teh", "snack", "kantin", "lunch", "dinner", "starbucks", "kfc", "mcdonalds", "mcdonald", "pizza", "burger", "shopeefood"],
+  Transport: ["bensin", "ojek", "grab", "gojek", "tol", "parkir", "bus", "kereta", "krl", "angkot", "transport", "taksi", "bbm", "pertamax", "pertamina", "spbu"],
+  Belanja: ["belanja", "beli", "indomaret", "alfamart", "shopee", "tokopedia", "baju", "sepatu", "supermarket", "alfamidi", "lawson", "circle k", "superindo", "hypermart", "giant", "carrefour", "transmart", "indogrosir", "minimarket"],
   Tagihan: ["listrik", "pln", "air", "wifi", "internet", "pulsa", "kos", "sewa", "cicilan", "tagihan", "bpjs", "token", "paket data"],
   Hiburan: ["nonton", "film", "bioskop", "game", "netflix", "spotify", "konser", "wisata", "liburan"],
   Gaji: ["gaji"],
@@ -51,10 +53,12 @@ export function parseQuick(input: string, cats: Categories, wallets: Wallet[], l
 
   // 2. tanggal
   let date = today();
+  let hasDate = false;
   const dayRules: [RegExp, number][] = [[/\bkemarin lusa\b/i, 2], [/\bkemarin\b/i, 1], [/\b(hari ini|tadi|barusan)\b/i, 0]];
   for (const [re, n] of dayRules) {
     if (re.test(rest)) {
       date = daysAgo(n);
+      hasDate = true;
       rest = rest.replace(re, " ");
       break;
     }
@@ -75,18 +79,16 @@ export function parseQuick(input: string, cats: Categories, wallets: Wallet[], l
   // 4. jenis dan kategori
   const type: TxType = INCOME_WORDS.some((w) => hasWord(lower, w)) ? "income" : "expense";
   const list = cats[type];
-  const category =
+  const found =
     list.find((c) => hasWord(lower, c[0].toLowerCase()))?.[0] ??
-    list.find((c) => (KEYWORDS[c[0]] ?? []).some((k) => hasWord(lower, k)))?.[0] ??
-    list.find((c) => c[0] === "Lainnya")?.[0] ??
-    list[0]?.[0] ??
-    "Lainnya";
+    list.find((c) => (KEYWORDS[c[0]] ?? []).some((k) => hasWord(lower, k)))?.[0];
+  const category = found ?? list.find((c) => c[0] === "Lainnya")?.[0] ?? list[0]?.[0] ?? "Lainnya";
 
   // 5. catatan = sisa kalimat
   let note = rest.replace(/\s+/g, " ").trim();
   if (note) note = note[0].toUpperCase() + note.slice(1);
 
-  return { amount: best?.value ?? 0, note, type, category, date, walletId };
+  return { amount: best?.value ?? 0, note, type, category, date, walletId, hasDate, hasCategory: !!found };
 }
 
 /**
