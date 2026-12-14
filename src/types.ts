@@ -8,6 +8,7 @@ export interface Transaction {
   note: string;
   date: string; // YYYY-MM-DD
   walletId?: number; // kosong = dompet pertama
+  proofs?: string[]; // id gambar bukti (disimpan di IndexedDB)
 }
 
 export interface Recurring {
@@ -38,6 +39,7 @@ export interface Transfer {
   amount: number;
   date: string;
   note: string;
+  proofs?: string[]; // id gambar bukti transfer atau top up
 }
 
 export interface Backup {
@@ -48,4 +50,11 @@ export interface Backup {
   categories?: Categories;
   wallets?: Wallet[];
   transfers?: Transfer[];
+}
+
+/** Pilihan terakhir user, dipakai sebagai default form agar mencatat lebih cepat. */
+export interface LastUsed {
+  type: TxType;
+  category: Partial<Record<TxType, string>>;
+  walletId?: number;
 }

@@ -38,6 +38,12 @@ export const today = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
+export const daysAgo = (n: number) => {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
 export const fmtDate = (d: string) =>
   new Date(d + "T00:00:00").toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
 
@@ -125,6 +131,11 @@ export function runRecurring(recs: Recurring[], td: string) {
 /* ---------- backup ---------- */
 const isType = (v: unknown): v is TxType => v === "income" || v === "expense";
 
+const cleanProofs = (v: unknown): string[] | undefined => {
+  const ids = Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 3) : [];
+  return ids.length ? ids : undefined;
+};
+
 /** Memvalidasi JSON backup; entri rusak dilewati. Melempar error jika bentuknya salah. */
 export function parseBackup(raw: unknown): Backup {
   if (!raw || typeof raw !== "object") throw new Error("Format tidak valid");
@@ -142,6 +153,7 @@ export function parseBackup(raw: unknown): Backup {
       note: String(t.note || ""),
       date: String(t.date).slice(0, 10),
       walletId: Number(t.walletId) || undefined,
+      proofs: cleanProofs(t.proofs),
     }));
   const out: Backup = { version: 1, tx: sortTx(tx) };
   if (d.budgets && typeof d.budgets === "object") {
@@ -188,7 +200,7 @@ export function parseBackup(raw: unknown): Backup {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .filter((t: any) => t && Number(t.from) && Number(t.to) && Number(t.amount) > 0 && typeof t.date === "string")
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      .map((t: any, i: number) => ({ id: Number(t.id) || Date.now() + i, from: Number(t.from), to: Number(t.to), amount: Math.round(Number(t.amount)), date: String(t.date).slice(0, 10), note: String(t.note || "") }));
+      .map((t: any, i: number) => ({ id: Number(t.id) || Date.now() + i, from: Number(t.from), to: Number(t.to), amount: Math.round(Number(t.amount)), date: String(t.date).slice(0, 10), note: String(t.note || ""), proofs: cleanProofs(t.proofs) }));
   }
   return out;
 }
