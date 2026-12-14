@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import type { Categories, LastUsed, LastUsed, Recurring, Transaction, TxType, Wallet } from "../types";
-import { daysAgo, daysAgo, prevMonth, today, walletIdOf } from "../lib/domain";
+import type { Categories, LastUsed, Recurring, Transaction, TxType, Wallet } from "../types";
+import { daysAgo, prevMonth, today, walletIdOf } from "../lib/domain";
 import { ProofPicker } from "./Proof";
 
 export function Sheet({ title, onClose, children, live }: { title: string; onClose: () => void; children: ReactNode; live?: boolean }) {
