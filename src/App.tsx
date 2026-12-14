@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
-import type { Budgets, Categories, LastUsed, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
-import { backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
+import type { Budgets, Categories, LastUsed, LastUsed, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
+import { backupStorage, backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, onboardStorage, lastStorage, ocrStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
 import { fmtDate, icon, monthLabel, monthTrend, parseBackup, rp, runRecurring, shiftMonth, sortTx, summarize, today, walletBalances, walletIdOf } from "./lib/domain";
+import type { QuickResult } from "./lib/quick";
+import { useTheme } from "./lib/theme";
 import type { QuickResult } from "./lib/quick";
 import { useTheme } from "./lib/theme";
 import { Donut, PALETTE, Trend } from "./components/Charts";
 import { BudgetForm, DataSheet, RecForm, TxForm } from "./components/Sheets";
 import { CategorySheet, TransferSheet, WalletSheet } from "./components/Manage";
+import { ThemeSheet } from "./components/ThemeSheet";
+import { QuickAdd } from "./components/QuickAdd";
+import { TabBar, type Page } from "./components/TabBar";
+import { EyeIcon } from "./components/Icons";
+import { Onboarding } from "./components/Onboarding";
+import { usePwaInstall } from "./lib/pwa";
+import { Lightbox, UsedProofs } from "./components/Proof";
+import { gcImages } from "./lib/images";
 import { ThemeSheet } from "./components/ThemeSheet";
 import { QuickAdd } from "./components/QuickAdd";
 import { TabBar, type Page } from "./components/TabBar";
@@ -52,6 +62,20 @@ export default function App() {
   const [wallets, setWallets] = useState<Wallet[]>(() => walletStorage.load());
   const [transfers, setTransfers] = useState<Transfer[]>(() => transferStorage.load());
   const [hidden, setHidden] = useState(() => hideStorage.load());
+  const [ocrOn, setOcrOn] = useState(() => ocrStorage.load());
+  const [last, setLast] = useState<LastUsed>(loadLast);
+  const [theme, setTheme] = useTheme();
+  const pwa = usePwaInstall();
+  const [backup, setBackup] = useState<{ last: number | null; snooze: number }>(() => {
+    const b = backupStorage.load();
+    return { last: typeof b.last === "number" ? b.last : null, snooze: typeof b.snooze === "number" ? b.snooze : 0 };
+  });
+  // panduan awal hanya untuk pengguna baru (belum ada transaksi dan belum pernah selesai/lewati)
+  const [onboard, setOnboard] = useState(() => !onboardStorage.load() && init.tx.length === 0);
+
+  const [page, setPage] = useState<Page>("home");
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [hidden, setHidden] = useState(() => hideStorage.load());
   const [last, setLast] = useState<LastUsed>(loadLast);
   const [theme, setTheme] = useTheme();
   const pwa = usePwaInstall();
@@ -67,7 +91,10 @@ export default function App() {
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [prefill, setPrefill] = useState<Partial<Transaction> | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [lightbox, setLightbox] = useState<{ ids: string[]; index: number } | null>(null);
   const [month, setMonth] = useState(() => today().slice(0, 7));
+  const [filter, setFilter] = useState<"all" | TxType>("all");
+  const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | TxType>("all");
   const [q, setQ] = useState("");
 
@@ -77,6 +104,28 @@ export default function App() {
   useEffect(() => categoryStorage.save(cats), [cats]);
   useEffect(() => walletStorage.save(wallets), [wallets]);
   useEffect(() => transferStorage.save(transfers), [transfers]);
+  useEffect(() => hideStorage.save(hidden), [hidden]);
+  useEffect(() => ocrStorage.save(ocrOn), [ocrOn]);
+  useEffect(() => lastStorage.save(last), [last]);
+  useEffect(() => { if (!onboard) onboardStorage.save(true); }, [onboard]);
+  useEffect(() => backupStorage.save(backup), [backup]);
+  // Bersihkan gambar bukti yang tidak lagi dirujuk transaksi/transfer (ada masa tenggang 1 jam)
+  useEffect(() => {
+    const id = setTimeout(() => {
+      const ref = new Set<string>();
+      tx.forEach((t) => t.proofs?.forEach((p) => ref.add(p)));
+      transfers.forEach((t) => t.proofs?.forEach((p) => ref.add(p)));
+      gcImages(ref).catch(() => {});
+    }, 3000);
+    return () => clearTimeout(id);
+  }, [tx, transfers]);
+  useEffect(() => {
+    // pintasan "Tambah transaksi" dari ikon di layar utama (?add=1)
+    if (new URLSearchParams(window.location.search).get("add")) {
+      setSheet("tx");
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
   useEffect(() => hideStorage.save(hidden), [hidden]);
   useEffect(() => lastStorage.save(last), [last]);
   useEffect(() => { if (!onboard) onboardStorage.save(true); }, [onboard]);
@@ -122,6 +171,72 @@ export default function App() {
     transfers.forEach((t) => { u.add(t.from); u.add(t.to); });
     return u;
   }, [tx, recs, transfers, wallets]);
+
+  // Lampiran yang sudah dipakai transaksi/transfer (untuk peringatan file dobel)
+  const usedProofs = useMemo(() => {
+    const u = new Set<string>();
+    tx.forEach((t) => t.proofs?.forEach((p) => u.add(p)));
+    transfers.forEach((t) => t.proofs?.forEach((p) => u.add(p)));
+    return u;
+  }, [tx, transfers]);
+
+  // Batas harian: sisa anggaran bulan ini dibagi sisa hari (termasuk hari ini)
+  const now = new Date();
+  const daysLeft = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate() + 1;
+  const curSpent = budgetList.reduce((sum, [c]) => sum + (cur.monthExp[c] ?? 0), 0);
+  const todaySpent = tx.filter((t) => t.type === "expense" && t.date === td && budgets[t.category] !== undefined).reduce((sum, t) => sum + t.amount, 0);
+  const remaining = totalBudget - curSpent;
+  const allowance = (remaining + todaySpent) / daysLeft;
+  const leftToday = allowance - todaySpent;
+  const dayRatio = allowance > 0 ? todaySpent / allowance : todaySpent > 0 ? 2 : 0;
+
+  // Tagihan mendatang: transaksi berulang (pengeluaran) yang jatuh tempo dalam 7 hari ke depan.
+  // Yang tanggalnya sudah lewat/hari ini sudah tercatat otomatis, jadi jatuh tempo berikutnya bulan depan.
+  const dn = now.getDate();
+  const dimNow = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const upcoming = recs
+    .filter((r) => r.type === "expense")
+    .map((r) => {
+      const inDays = r.day > dn ? r.day - dn : dimNow - dn + r.day;
+      return { r, inDays, date: new Date(now.getFullYear(), now.getMonth(), dn + inDays) };
+    })
+    .filter((u) => u.inDays <= 7)
+    .sort((a, b) => a.inDays - b.inDays);
+
+  /* ---------- helper ---------- */
+  const money = (n: number) => (hidden ? "Rp ••••••" : rp(n));
+  const wName = (id: number) => wallets.find((w) => w.id === id)?.name ?? "?";
+  const go = (p: Page) => { setPage(p); window.scrollTo({ top: 0 }); };
+  const close = () => { setSheet(null); setEditing(null); setPrefill(null); };
+  const notify = (text: string, run: () => void) => setToast({ text, label: "Urungkan", run });
+  const sign = (t: { type: TxType }) => (t.type === "income" ? "+" : "−");
+
+  const addTx = (t: Transaction) => {
+    dispatch({ type: "add", tx: t });
+    setLast((l) => ({ type: t.type, category: { ...l.category, [t.type]: t.category }, walletId: t.walletId }));
+    notify(`Tercatat: ${t.note || t.category} ${sign(t)}${rp(t.amount)}`, () => dispatch({ type: "remove", id: t.id }));
+  };
+  const saveTx = (t: Transaction) => (editing ? dispatch({ type: "update", tx: t }) : addTx(t));
+  const removeTx = (t: Transaction) => {
+    dispatch({ type: "remove", id: t.id });
+    notify("Transaksi dihapus", () => dispatch({ type: "add", tx: t }));
+  };
+  const repeatTx = (t: Transaction) => addTx({ ...t, id: Date.now(), date: td, proofs: undefined });
+  const quickAdd = (r: QuickResult, proofs: string[]) =>
+    addTx({
+      id: Date.now(),
+      type: r.type,
+      amount: r.amount,
+      category: r.category,
+      note: r.note,
+      date: r.date,
+      walletId: r.walletId ?? wallets[0].id,
+      proofs: proofs.length ? proofs : undefined,
+    });
+  const quickDetail = (r: QuickResult, proofs: string[]) => {
+    setPrefill({ type: r.type, amount: r.amount || undefined, category: r.category, note: r.note, date: r.date, walletId: r.walletId, proofs });
+    setSheet("tx");
+  };
 
   // Batas harian: sisa anggaran bulan ini dibagi sisa hari (termasuk hari ini)
   const now = new Date();
@@ -188,6 +303,9 @@ export default function App() {
         <span>{t.category} · {fmtDate(t.date)}{wallets.length > 1 ? ` · ${wName(walletIdOf(t, wallets))}` : ""}</span>
       </div>
       <div className={`amt ${t.type === "income" ? "inc" : "exp"}`}>{sign(t)}{rp(t.amount)}</div>
+      {t.proofs?.length ? (
+        <button className="rep" aria-label="Lihat bukti" title="Lihat bukti" onClick={(e) => { e.stopPropagation(); setLightbox({ ids: t.proofs ?? [], index: 0 }); }}>📎</button>
+      ) : null}
       {withRepeat && (
         <button className="rep" aria-label="Catat ulang hari ini" title="Catat ulang hari ini" onClick={(e) => { e.stopPropagation(); repeatTx(t); }}>↻</button>
       )}
@@ -214,11 +332,11 @@ export default function App() {
       : `Terakhir dicadangkan ${Math.floor((nowMs - backup.last) / DAY)} hari lalu.`;
 
   return (
-    <>
+    <UsedProofs.Provider value={usedProofs}>
       {page === "home" && (
         <>
           <h1>Lucidly</h1>
-          <QuickAdd cats={cats} wallets={wallets} last={last} onAdd={quickAdd} onDetail={quickDetail} />
+          <QuickAdd cats={cats} wallets={wallets} last={last} onAdd={quickAdd} onDetail={quickDetail} ocrEnabled={ocrOn} />
 
           {needBackup && (
             <div className="warn glass">
@@ -266,6 +384,22 @@ export default function App() {
                 <i style={{ width: `${Math.min(100, Math.round(dayRatio * 100))}%`, background: dayRatio > 1 ? "var(--exp)" : dayRatio >= 0.8 ? "#ffb020" : "var(--acc)" }} />
               </div>
               <div className="lbl" style={{ marginTop: 6 }}>{remainingNote}</div>
+            </div>
+          )}
+
+          {upcoming.length > 0 && (
+            <div className="sec glass">
+              <div className="hd"><h2>Tagihan mendatang</h2></div>
+              {upcoming.map(({ r, inDays, date }) => (
+                <div className="tx" key={r.id} style={{ cursor: "default" }}>
+                  <div className="ic">{icon(cats, r.type, r.category)}</div>
+                  <div className="m">
+                    <b>{r.note || r.category}</b>
+                    <span>{inDays === 1 ? "Besok" : `${inDays} hari lagi`} · {date.toLocaleDateString("id-ID", { day: "numeric", month: "short" })}</span>
+                  </div>
+                  <div className="amt exp">{money(r.amount)}</div>
+                </div>
+              ))}
             </div>
           )}
 
@@ -409,6 +543,7 @@ export default function App() {
             <div className="lbl">Mode, warna, dan efek kaca.</div>
           </div>
 
+
           <div className="sec glass">
             <div className="hd">
               <h2>Dompet</h2>
@@ -426,7 +561,7 @@ export default function App() {
                 {transfers.slice(0, 5).map((t) => (
                   <div className="mrow" key={t.id}>
                     <span className="lbl">{fmtDate(t.date)} · {wName(t.from)} → {wName(t.to)}</span>
-                    <span>{rp(t.amount)} <button className="del" aria-label="Hapus transfer" onClick={() => setTransfers((x) => x.filter((y) => y.id !== t.id))}>✕</button></span>
+                    <span>{rp(t.amount)} {t.proofs?.length ? <button className="rep" aria-label="Lihat bukti" onClick={() => setLightbox({ ids: t.proofs ?? [], index: 0 })}>📎</button> : null}<button className="del" aria-label="Hapus transfer" onClick={() => setTransfers((x) => x.filter((y) => y.id !== t.id))}>✕</button></span>
                   </div>
                 ))}
               </>
@@ -455,6 +590,14 @@ export default function App() {
           </div>
 
           <div className="sec glass">
+            <div className="hd">
+              <h2>Baca bukti otomatis</h2>
+              <button className="lnk" aria-pressed={ocrOn} onClick={() => setOcrOn((v) => !v)}>{ocrOn ? "Aktif" : "Nonaktif"}</button>
+            </div>
+            <div className="lbl">Saat gambar bukti dilampirkan di catat cepat, nominal dan tanggal dibaca otomatis. Seluruh proses terjadi di perangkat ini, gambar tidak dikirim ke mana pun.</div>
+          </div>
+
+          <div className="sec glass">
             <div className="hd"><h2>Cadangan data</h2><button className="lnk" onClick={() => setSheet("data")}>Ekspor / Impor</button></div>
             <div className="lbl">
               Simpan salinan JSON agar data aman jika cache browser dibersihkan.{" "}
@@ -473,6 +616,8 @@ export default function App() {
           <button onClick={() => { toast.run(); setToast(null); }}>{toast.label}</button>
         </div>
       )}
+
+      {lightbox && <Lightbox ids={lightbox.ids} index={lightbox.index} onClose={() => setLightbox(null)} />}
 
       {onboard && (
         <Onboarding
@@ -521,6 +666,6 @@ export default function App() {
           onClose={close}
         />
       )}
-    </>
+    </UsedProofs.Provider>
   );
 }
