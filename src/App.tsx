@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
-import type { Budgets, Categories, LastUsed, Recurring, Transaction, Transfer, TxType, Wallet } from "./types";
-import { backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, ocrStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
+import type { Budgets, Categories, LastUsed, Recurring, ReimburseStatus, Transaction, Transfer, TxType, Wallet } from "./types";
+import { backupStorage, budgetStorage, categoryStorage, hideStorage, lastStorage, ocrStorage, tourStorage, onboardStorage, recurringStorage, transferStorage, txStorage, walletStorage } from "./lib/storage";
 import { fmtDate, icon, monthLabel, monthTrend, parseBackup, rp, runRecurring, shiftMonth, sortTx, summarize, today, walletBalances, walletIdOf } from "./lib/domain";
 import type { QuickResult } from "./lib/quick";
+import { frequentTx, type Frequent } from "./lib/frequent";
 import { useTheme } from "./lib/theme";
 import { Donut, PALETTE, Trend } from "./components/Charts";
 import { BudgetForm, DataSheet, RecForm, TxForm } from "./components/Sheets";
@@ -11,6 +12,10 @@ import { ThemeSheet } from "./components/ThemeSheet";
 import { QuickAdd } from "./components/QuickAdd";
 import { TabBar, type Page } from "./components/TabBar";
 import { EyeIcon } from "./components/Icons";
+import { ExportSheet, ReimburseSheet } from "./components/Export";
+import { Tour, TOUR_STEPS } from "./components/Tour";
+import { FeaturesSheet } from "./components/Features";
+import { STATUS_TAG } from "./lib/csv";
 import { Onboarding } from "./components/Onboarding";
 import { usePwaInstall } from "./lib/pwa";
 import { Lightbox, UsedProofs } from "./components/Proof";
@@ -42,7 +47,7 @@ function loadLast(): LastUsed {
   return { type: l.type === "income" ? "income" : "expense", category: l.category && typeof l.category === "object" ? l.category : {}, walletId: l.walletId };
 }
 
-type Sheet = null | "tx" | "budget" | "rec" | "data" | "cats" | "wallets" | "transfer" | "theme";
+type Sheet = null | "tx" | "budget" | "rec" | "data" | "cats" | "wallets" | "transfer" | "theme" | "export" | "reimburse" | "features";
 type Toast = { text: string; label: string; run: () => void };
 
 export default function App() {
@@ -72,7 +77,8 @@ export default function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [lightbox, setLightbox] = useState<{ ids: string[]; index: number } | null>(null);
   const [month, setMonth] = useState(() => today().slice(0, 7));
-  const [filter, setFilter] = useState<"all" | TxType>("all");
+  const [filter, setFilter] = useState<"all" | TxType | "reimburse">("all");
+  const [tour, setTour] = useState(false);
   const [q, setQ] = useState("");
 
   useEffect(() => txStorage.save(tx), [tx]);
@@ -125,6 +131,7 @@ export default function App() {
 
   const balances = useMemo(() => walletBalances(wallets, tx, transfers), [wallets, tx, transfers]);
   const totalBalance = Object.values(balances).reduce((a, b) => a + b, 0);
+  const frequent = useMemo(() => frequentTx(tx, td), [tx, td]); // chip "Biasa"
   const usage = useMemo(() => {
     const m: Record<string, number> = {};
     tx.forEach((t) => { const k = `${t.type}:${t.category}`; m[k] = (m[k] ?? 0) + 1; });
@@ -177,32 +184,48 @@ export default function App() {
   const notify = (text: string, run: () => void) => setToast({ text, label: "Urungkan", run });
   const sign = (t: { type: TxType }) => (t.type === "income" ? "+" : "−");
 
-  const addTx = (t: Transaction) => {
-    dispatch({ type: "add", tx: t });
-    setLast((l) => ({ type: t.type, category: { ...l.category, [t.type]: t.category }, walletId: t.walletId }));
-    notify(`Tercatat: ${t.note || t.category} ${sign(t)}${rp(t.amount)}`, () => dispatch({ type: "remove", id: t.id }));
+  const addMany = (list: Transaction[]) => {
+    list.forEach((t) => dispatch({ type: "add", tx: t }));
+    const lt = list[list.length - 1];
+    setLast((l) => ({ type: lt.type, category: { ...l.category, [lt.type]: lt.category }, walletId: lt.walletId }));
+    const net = list.reduce((sum, t) => sum + (t.type === "income" ? t.amount : -t.amount), 0);
+    const text =
+      list.length === 1
+        ? `Tercatat: ${lt.note || lt.category} ${sign(lt)}${rp(lt.amount)}`
+        : `Tercatat ${list.length} transaksi (${net < 0 ? "−" : "+"}${rp(Math.abs(net))})`;
+    notify(text, () => list.forEach((t) => dispatch({ type: "remove", id: t.id })));
   };
+  const addTx = (t: Transaction) => addMany([t]);
   const saveTx = (t: Transaction) => (editing ? dispatch({ type: "update", tx: t }) : addTx(t));
   const removeTx = (t: Transaction) => {
     dispatch({ type: "remove", id: t.id });
     notify("Transaksi dihapus", () => dispatch({ type: "add", tx: t }));
   };
   const repeatTx = (t: Transaction) => addTx({ ...t, id: Date.now(), date: td, proofs: undefined });
-  const quickAdd = (r: QuickResult, proofs: string[]) =>
-    addTx({
-      id: Date.now(),
-      type: r.type,
-      amount: r.amount,
-      category: r.category,
-      note: r.note,
-      date: r.date,
-      walletId: r.walletId ?? wallets[0].id,
-      proofs: proofs.length ? proofs : undefined,
-    });
+  const quickAdd = (items: QuickResult[], proofs: string[]) =>
+    addMany(
+      items.map((r, i) => ({
+        id: Date.now() + i,
+        type: r.type,
+        amount: r.amount,
+        category: r.category,
+        note: r.note,
+        date: r.date,
+        walletId: r.walletId ?? wallets[0].id,
+        proofs: proofs.length ? proofs : undefined,
+        reimburse: r.type === "expense" && r.reimburse ? ("open" as const) : undefined,
+      })),
+    );
+  // chip "Biasa": catat ulang transaksi yang sering terjadi, bertanggal hari ini
+  const repeatFrequent = (f: Frequent) =>
+    addMany([{ id: Date.now(), type: f.type, amount: f.amount, category: f.category, note: f.note, date: td, walletId: f.walletId ?? wallets[0].id }]);
   const quickDetail = (r: QuickResult, proofs: string[]) => {
-    setPrefill({ type: r.type, amount: r.amount || undefined, category: r.category, note: r.note, date: r.date, walletId: r.walletId, proofs });
+    setPrefill({ type: r.type, amount: r.amount || undefined, category: r.category, note: r.note, date: r.date, walletId: r.walletId, proofs, reimburse: r.reimburse ? "open" : undefined });
     setSheet("tx");
   };
+
+  const setReimburseStatus = (ids: number[], st: ReimburseStatus | undefined) =>
+    tx.filter((t) => ids.includes(t.id)).forEach((t) => dispatch({ type: "update", tx: { ...t, reimburse: st } }));
 
   const getJson = () => JSON.stringify({ version: 1, tx, budgets, recurring: recs, categories: cats, wallets, transfers }, null, 2);
   const doImport = (raw: unknown) => {
@@ -230,7 +253,7 @@ export default function App() {
       <div className="ic">{icon(cats, t.type, t.category)}</div>
       <div className="m">
         <b>{t.note || t.category}</b>
-        <span>{t.category} · {fmtDate(t.date)}{wallets.length > 1 ? ` · ${wName(walletIdOf(t, wallets))}` : ""}</span>
+        <span>{t.category} · {fmtDate(t.date)}{wallets.length > 1 ? ` · ${wName(walletIdOf(t, wallets))}` : ""}{t.reimburse ? ` · ${STATUS_TAG[t.reimburse]}` : ""}</span>
       </div>
       <div className={`amt ${t.type === "income" ? "inc" : "exp"}`}>{sign(t)}{rp(t.amount)}</div>
       {t.proofs?.length ? (
@@ -266,7 +289,19 @@ export default function App() {
       {page === "home" && (
         <>
           <h1>Lucidly</h1>
-          <QuickAdd cats={cats} wallets={wallets} last={last} onAdd={quickAdd} onDetail={quickDetail} ocrEnabled={ocrOn} />
+          <QuickAdd
+            cats={cats}
+            wallets={wallets}
+            last={last}
+            budgets={budgets}
+            monthSpent={cur.monthExp}
+            monthKey={mk}
+            frequent={frequent}
+            onAdd={quickAdd}
+            onDetail={quickDetail}
+            onRepeat={repeatFrequent}
+            ocrEnabled={ocrOn}
+          />
 
           {needBackup && (
             <div className="warn glass">
@@ -287,7 +322,7 @@ export default function App() {
             </div>
           )}
 
-          <div className="hero glass">
+          <div className="hero glass" data-tour="hero">
             <div className="hd" style={{ marginBottom: 0 }}>
               <span className="lbl">Total saldo</span>
               <button className="eye" aria-label={hidden ? "Tampilkan nominal" : "Sembunyikan nominal"} aria-pressed={hidden} onClick={() => setHidden((h) => !h)}>
@@ -302,12 +337,12 @@ export default function App() {
           </div>
 
           {budgetList.length === 0 ? (
-            <div className="sec glass">
+            <div className="sec glass" data-tour="daily">
               <div className="hd"><h2>Batas harian</h2><button className="lnk" onClick={() => go("budget")}>Atur anggaran</button></div>
               <div className="lbl">Tetapkan anggaran bulanan untuk melihat berapa yang boleh dihabiskan setiap hari.</div>
             </div>
           ) : (
-            <div className="sec glass daily">
+            <div className="sec glass daily" data-tour="daily">
               <div className="lbl">Boleh dihabiskan hari ini</div>
               <div className="big" style={leftToday < 0 ? { color: "var(--exp)" } : undefined}>{money(Math.max(0, Math.round(leftToday)))}</div>
               <div className="bar">
@@ -364,10 +399,10 @@ export default function App() {
             <div className="mini"><span className="lbl">Pemasukan</span><b className="inc">{money(sel.inc)}</b></div>
             <div className="mini"><span className="lbl">Pengeluaran</span><b className="exp">{money(sel.exp)}</b></div>
           </div>
-          <div className="sec glass">
+          <div className="sec glass" data-tour="tx-card">
             <input className="search" type="search" placeholder="Cari catatan atau kategori" aria-label="Cari transaksi" value={q} onChange={(e) => setQ(e.target.value)} />
             <div className="seg">
-              {([["all", "Semua"], ["income", "Masuk"], ["expense", "Keluar"]] as const).map(([k, l]) => (
+              {([["all", "Semua"], ["income", "Masuk"], ["expense", "Keluar"], ["reimburse", "Reimburse"]] as const).map(([k, l]) => (
                 <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
               ))}
             </div>
@@ -376,7 +411,7 @@ export default function App() {
               const list = tx.filter(
                 (t) =>
                   t.date.slice(0, 7) === month &&
-                  (filter === "all" || t.type === filter) &&
+                  (filter === "all" || (filter === "reimburse" ? !!t.reimburse : t.type === filter)) &&
                   (!needle || `${t.note} ${t.category}`.toLowerCase().includes(needle)),
               );
               return list.length === 0 ? (
@@ -393,7 +428,7 @@ export default function App() {
         <>
           <h1>Anggaran</h1>
           {monthNav}
-          <div className="sec glass">
+          <div className="sec glass" data-tour="budget">
             <div className="hd"><h2>Anggaran bulanan</h2><button className="lnk" onClick={() => setSheet("budget")}>Atur</button></div>
             {budgetList.length > 0 && (
               <div className="mini" style={{ marginBottom: 14 }}>
@@ -469,12 +504,23 @@ export default function App() {
           )}
 
           <div className="sec glass">
+            <div className="hd">
+              <h2>Panduan</h2>
+              <div className="hdb">
+                <button className="lnk" onClick={() => setTour(true)}>Mulai tur</button>
+                <button className="lnk" onClick={() => setSheet("features")}>Daftar fitur</button>
+              </div>
+            </div>
+            <div className="lbl">Kenali semua fitur Lucidly lewat tur singkat atau daftar fitur.</div>
+          </div>
+
+          <div className="sec glass">
             <div className="hd"><h2>Tampilan</h2><button className="lnk" onClick={() => setSheet("theme")}>Atur tema</button></div>
             <div className="lbl">Mode, warna, dan efek kaca.</div>
           </div>
 
 
-          <div className="sec glass">
+          <div className="sec glass" data-tour="s-wallet">
             <div className="hd">
               <h2>Dompet</h2>
               <div className="hdb">
@@ -527,7 +573,18 @@ export default function App() {
             <div className="lbl">Saat gambar bukti dilampirkan di catat cepat, nominal dan tanggal dibaca otomatis. Seluruh proses terjadi di perangkat ini, gambar tidak dikirim ke mana pun.</div>
           </div>
 
-          <div className="sec glass">
+          <div className="sec glass" data-tour="s-export">
+            <div className="hd">
+              <h2>Ekspor dan reimburse</h2>
+              <div className="hdb">
+                <button className="lnk" onClick={() => setSheet("export")}>CSV</button>
+                <button className="lnk" onClick={() => setSheet("reimburse")}>Reimburse</button>
+              </div>
+            </div>
+            <div className="lbl">Unduh transaksi sebagai CSV, atau buat paket klaim reimburse (rekap dan semua bukti dalam satu ZIP).</div>
+          </div>
+
+          <div className="sec glass" data-tour="s-backup">
             <div className="hd"><h2>Cadangan data</h2><button className="lnk" onClick={() => setSheet("data")}>Ekspor / Impor</button></div>
             <div className="lbl">
               Simpan salinan JSON agar data aman jika cache browser dibersihkan.{" "}
@@ -537,7 +594,7 @@ export default function App() {
         </>
       )}
 
-      {fabVisible && <button className="fab" aria-label="Tambah transaksi" onClick={() => setSheet("tx")}>+</button>}
+      {fabVisible && <button className="fab" data-tour="fab" aria-label="Tambah transaksi" onClick={() => setSheet("tx")}>+</button>}
       <TabBar page={page} onChange={go} />
 
       {toast && (
@@ -549,6 +606,17 @@ export default function App() {
 
       {lightbox && <Lightbox ids={lightbox.ids} index={lightbox.index} onClose={() => setLightbox(null)} />}
 
+      {tour && (
+        <Tour
+          steps={TOUR_STEPS}
+          onNavigate={(p) => setPage(p)}
+          onClose={() => {
+            setTour(false);
+            tourStorage.save(true);
+          }}
+        />
+      )}
+
       {onboard && (
         <Onboarding
           cats={cats}
@@ -558,6 +626,7 @@ export default function App() {
             setWallets((w) => [{ ...r.wallet, id: w[0].id }, ...w.slice(1)]);
             setBudgets(r.budgets);
             setOnboard(false);
+            if (!tourStorage.load()) setTour(true); // pengguna baru: tawarkan tur setelah panduan awal
             navigator.storage?.persist?.().catch(() => {}); // minta browser agar tidak menghapus data otomatis
           }}
         />
@@ -588,6 +657,9 @@ export default function App() {
       {sheet === "data" && <DataSheet getJson={getJson} onImport={doImport} onBackedUp={() => setBackup((b) => ({ ...b, last: Date.now() }))} onClose={close} />}
       {sheet === "cats" && <CategorySheet cats={cats} onChange={setCats} onClose={close} />}
       {sheet === "theme" && <ThemeSheet theme={theme} onChange={setTheme} onClose={close} />}
+      {sheet === "export" && <ExportSheet tx={tx} wallets={wallets} onClose={close} />}
+      {sheet === "reimburse" && <ReimburseSheet tx={tx} wallets={wallets} cats={cats} onStatus={setReimburseStatus} onClose={close} />}
+      {sheet === "features" && <FeaturesSheet onStartTour={() => { close(); setTour(true); }} onClose={close} />}
       {sheet === "wallets" && <WalletSheet wallets={wallets} balances={balances} used={used} onChange={setWallets} onClose={close} />}
       {sheet === "transfer" && (
         <TransferSheet

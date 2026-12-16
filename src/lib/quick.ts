@@ -10,6 +10,8 @@ export interface QuickResult {
   walletId?: number;
   hasDate?: boolean; // tanggal disebut eksplisit di kalimat
   hasCategory?: boolean; // kategori dikenali dari kalimat (bukan tebakan bawaan)
+  hasWallet?: boolean; // dompet disebut eksplisit di kalimat
+  reimburse?: boolean; // kata "reimburse"/"talangan" disebut: perlu diklaim
 }
 
 const INCOME_WORDS = ["gaji", "bonus", "thr", "terima", "diterima", "dapat", "masuk", "pemasukan", "dividen", "bunga", "cashback", "komisi", "refund", "untung"];
@@ -66,10 +68,12 @@ export function parseQuick(input: string, cats: Categories, wallets: Wallet[], l
 
   // 3. dompet (disebut namanya), jika tidak pakai dompet terakhir
   let walletId: number | undefined;
+  let hasWallet = false;
   for (const w of wallets) {
     const nm = w.name.trim().toLowerCase();
     if (nm.length >= 2 && hasWord(lower, nm)) {
       walletId = w.id;
+      hasWallet = true;
       rest = rest.replace(new RegExp(`\\b(?:pakai|pake|via|dari|dengan)?\\s*${esc(nm)}\\b`, "i"), " ");
       break;
     }
@@ -84,11 +88,16 @@ export function parseQuick(input: string, cats: Categories, wallets: Wallet[], l
     list.find((c) => (KEYWORDS[c[0]] ?? []).some((k) => hasWord(lower, k)))?.[0];
   const category = found ?? list.find((c) => c[0] === "Lainnya")?.[0] ?? list[0]?.[0] ?? "Lainnya";
 
+  // 4b. penanda reimburse
+  const REIMB = /\b(?:reimburse(?:ment)?|reimburs|talangan|ditalangi|klaim)\b/i;
+  const reimburse = REIMB.test(rest);
+  if (reimburse) rest = rest.replace(new RegExp(REIMB.source, "gi"), " ");
+
   // 5. catatan = sisa kalimat
   let note = rest.replace(/\s+/g, " ").trim();
   if (note) note = note[0].toUpperCase() + note.slice(1);
 
-  return { amount: best?.value ?? 0, note, type, category, date, walletId, hasDate, hasCategory: !!found };
+  return { amount: best?.value ?? 0, note, type, category, date, walletId, hasDate, hasCategory: !!found, hasWallet, reimburse: reimburse && type === "expense" };
 }
 
 /**
@@ -103,4 +112,35 @@ export function formatQuick(text: string): string {
     if (digits.length < 4) return tok;
     return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".") + trailingDot;
   });
+}
+
+/**
+ * Memecah satu kalimat menjadi beberapa transaksi: "kopi 20rb, parkir 5rb; bensin 50k".
+ * Koma di antara angka (1,5jt) tidak memecah.
+ */
+export function splitQuick(text: string): string[] {
+  return text
+    .split(/[\n;]|,(?!\d)|(?<!\d),/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Mem-parse kalimat yang bisa berisi beberapa transaksi. Tanggal atau dompet yang disebut di salah satu bagian berlaku untuk bagian lain. */
+export function parseMulti(text: string, cats: Categories, wallets: Wallet[], last?: LastUsed): QuickResult[] {
+  const items = splitQuick(text).map((p) => parseQuick(p, cats, wallets, last));
+  if (items.length > 1) {
+    const d = items.find((i) => i.hasDate);
+    const w = items.find((i) => i.hasWallet);
+    for (const it of items) {
+      if (d && !it.hasDate) {
+        it.date = d.date;
+        it.hasDate = true;
+      }
+      if (w && !it.hasWallet) {
+        it.walletId = w.walletId;
+        it.hasWallet = true;
+      }
+    }
+  }
+  return items;
 }

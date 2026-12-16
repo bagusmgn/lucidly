@@ -1,4 +1,4 @@
-import type { Backup, Budgets, Categories, Recurring, Transaction, Transfer, TxType, Wallet } from "../types";
+import type { Backup, Budgets, Categories, Recurring, ReimburseStatus, Transaction, Transfer, TxType, Wallet } from "../types";
 
 export const CATS: Record<TxType, [string, string][]> = {
   expense: [["Makan", "🍜"], ["Transport", "🚗"], ["Belanja", "🛍️"], ["Tagihan", "🧾"], ["Hiburan", "🎬"], ["Lainnya", "📦"]],
@@ -154,6 +154,7 @@ export function parseBackup(raw: unknown): Backup {
       date: String(t.date).slice(0, 10),
       walletId: Number(t.walletId) || undefined,
       proofs: cleanProofs(t.proofs),
+      reimburse: ["open", "claimed", "paid"].includes(t.reimburse) && t.type === "expense" ? (t.reimburse as ReimburseStatus) : undefined,
     }));
   const out: Backup = { version: 1, tx: sortTx(tx) };
   if (d.budgets && typeof d.budgets === "object") {

@@ -1,4 +1,5 @@
 export type TxType = "income" | "expense";
+export type ReimburseStatus = "open" | "claimed" | "paid"; // belum diklaim, sudah diklaim, sudah dibayar
 
 export interface Transaction {
   id: number;
@@ -9,6 +10,7 @@ export interface Transaction {
   date: string; // YYYY-MM-DD
   walletId?: number; // kosong = dompet pertama
   proofs?: string[]; // id gambar bukti (disimpan di IndexedDB)
+  reimburse?: ReimburseStatus; // pengeluaran yang ditalangi dan perlu diklaim
 }
 
 export interface Recurring {
