@@ -12,7 +12,7 @@ const TABS: [Page, string, ReactNode][] = [
 
 export function TabBar({ page, onChange }: { page: Page; onChange: (p: Page) => void }) {
   return (
-    <nav className="tabbar glass" aria-label="Navigasi utama">
+    <nav className="tabbar glass" aria-label="Navigasi utama" data-tour="tabbar">
       {TABS.map(([p, label, icon]) => (
         <button key={p} className={page === p ? "on" : ""} aria-current={page === p ? "page" : undefined} onClick={() => onChange(p)}>
           {icon}
