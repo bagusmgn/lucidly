@@ -48,3 +48,5 @@ export const lastStorage = createStore<LastUsed>("glass-finance:last:v1", () => 
 export const onboardStorage = createStore<boolean>("glass-finance:onboarded:v1", () => false, (v) => typeof v === "boolean");
 export const backupStorage = createStore<{ last: number | null; snooze: number }>("glass-finance:backup:v1", () => ({ last: null, snooze: 0 }), isObject);
 export const ocrStorage = createStore<boolean>("glass-finance:ocr:v1", () => true, (v) => typeof v === "boolean");
+export const tourStorage = createStore<boolean>("glass-finance:tour:v1", () => false, (v) => typeof v === "boolean");
+export const claimerStorage = createStore<string>("glass-finance:claimer:v1", () => "", (v) => typeof v === "string");
