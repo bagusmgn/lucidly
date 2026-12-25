@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
-import type { Categories, LastUsed, Recurring, Transaction, TxType, Wallet } from "../types";
+import type { Categories, LastUsed, Recurring, ReimburseStatus, Transaction, TxType, Wallet } from "../types";
+import { STATUS_LABEL } from "../lib/csv";
 import { daysAgo, prevMonth, today, walletIdOf } from "../lib/domain";
+import { ProofPicker } from "./Proof";
 
 export function Sheet({ title, onClose, children, live }: { title: string; onClose: () => void; children: ReactNode; live?: boolean }) {
   return (
@@ -91,6 +93,8 @@ export function TxForm({ initial, prefill, cats, wallets, usage, last, onSave, o
   const [note, setNote] = useState(base?.note ?? "");
   const [date, setDate] = useState(base?.date ?? today());
   const [walletId, setWalletId] = useState(walletIdOf(base ?? { walletId: last.walletId }, wallets));
+  const [proofs, setProofs] = useState<string[]>(base?.proofs ?? []);
+  const [reimburse, setReimburse] = useState<ReimburseStatus | undefined>(base?.reimburse);
   const ok = Number(amount) > 0;
   const pick = (t: TxType) => { setType(t); setCategory(defCat(t)); };
   // kategori yang paling sering dipakai tampil paling depan
@@ -98,7 +102,7 @@ export function TxForm({ initial, prefill, cats, wallets, usage, last, onSave, o
   const missing = !!category && !list.some((c) => c[0] === category);
   const submit = () => {
     if (!ok) return;
-    onSave({ id: initial?.id ?? Date.now(), type, amount: Math.round(Number(amount)), category, note: note.trim(), date, walletId });
+    onSave({ id: initial?.id ?? Date.now(), type, amount: Math.round(Number(amount)), category, note: note.trim(), date, walletId, proofs: proofs.length ? proofs : undefined, reimburse: type === "expense" ? reimburse : undefined });
     onClose();
   };
   return (
@@ -130,6 +134,19 @@ export function TxForm({ initial, prefill, cats, wallets, usage, last, onSave, o
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
       </Field>
+      {type === "expense" && (
+        <Field label="Reimburse">
+          <div className="chips">
+            <button type="button" className={`chip${reimburse ? " on" : ""}`} aria-pressed={!!reimburse} onClick={() => setReimburse(reimburse ? undefined : "open")}>
+              ↩️ Ditalangi, perlu diklaim
+            </button>
+            {reimburse && (["open", "claimed", "paid"] as const).map((st) => (
+              <button key={st} type="button" className={`chip sm${reimburse === st ? " on" : ""}`} onClick={() => setReimburse(st)}>{STATUS_LABEL[st]}</button>
+            ))}
+          </div>
+        </Field>
+      )}
+      <Field label="Bukti atau lampiran (opsional)"><ProofPicker value={proofs} onChange={setProofs} /></Field>
       <button className="go" disabled={!ok} onClick={submit}>Simpan</button>
     </Sheet>
   );
@@ -195,7 +212,7 @@ export function DataSheet({ getJson, onImport, onBackedUp, onClose }: { getJson:
     const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `lucidly-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `clearwell-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onBackedUp();
@@ -207,7 +224,7 @@ export function DataSheet({ getJson, onImport, onBackedUp, onClose }: { getJson:
   const importFile = async (f?: File) => { if (f) { const s = await f.text(); setText(s); importText(s); } };
   return (
     <Sheet title="Cadangan data" onClose={onClose}>
-      <Field label="Salin atau unduh JSON untuk backup. Impor akan menimpa data saat ini.">
+      <Field label="Salin atau unduh JSON untuk backup. Impor akan menimpa data saat ini. Gambar bukti tidak ikut dalam backup.">
         <textarea rows={8} spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
       <div className="row">
