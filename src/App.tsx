@@ -495,7 +495,7 @@ export default function App() {
               <div className="hd"><h2>Pasang aplikasi</h2>{pwa.canInstall && <button className="lnk" onClick={pwa.install}>Pasang</button>}</div>
               <div className="lbl">
                 {pwa.canInstall
-                  ? "Pasang Lucidly ke layar utama agar terbuka seperti aplikasi dan bisa dipakai offline."
+                  ? "Pasang Clearwell ke layar utama agar terbuka seperti aplikasi dan bisa dipakai offline."
                   : pwa.ios
                     ? "Di iPhone atau iPad: ketuk tombol Bagikan, lalu pilih Tambah ke Layar Utama."
                     : "Buka menu browser, lalu pilih Instal aplikasi atau Tambahkan ke layar utama."}

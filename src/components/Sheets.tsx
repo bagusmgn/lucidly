@@ -212,7 +212,7 @@ export function DataSheet({ getJson, onImport, onBackedUp, onClose }: { getJson:
     const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `lucidly-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `clearwell-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onBackedUp();
