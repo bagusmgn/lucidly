@@ -60,7 +60,7 @@ export function Onboarding({ cats, wallet, onDone, onSkip }: {
 
         {step === 0 && (
           <>
-            <h2>Selamat datang di Lucidly 👋</h2>
+            <h2>Selamat datang di Clearwell 👋</h2>
             <p>Catat keuangan harianmu dengan cepat. Siapkan dompet pertamamu dulu, hanya butuh sekitar 30 detik.</p>
             <div className="chips" style={{ marginBottom: 12 }}>
               {WALLET_TYPES.map(([n, i]) => (
