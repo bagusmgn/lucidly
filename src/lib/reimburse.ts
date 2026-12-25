@@ -58,7 +58,7 @@ ${rows}
 </tbody><tfoot><tr><td colspan="4">Total</td><td class="r">${rpNum(total)}</td><td></td></tr></tfoot></table>
 ${figures ? `<h2>Lampiran bukti</h2>\n${figures}` : ""}
 <div class="sign"><div>Pengaju</div><div>Disetujui</div></div>
-<p class="foot">Dibuat dengan Clearwell. Buka file ini dari folder hasil ekstrak agar gambar tampil, lalu pilih Cetak &gt; Simpan sebagai PDF.</p>
+<p class="foot">Dibuat dengan Lucidly. Buka file ini dari folder hasil ekstrak agar gambar tampil, lalu pilih Cetak &gt; Simpan sebagai PDF.</p>
 </body></html>
 `;
 }

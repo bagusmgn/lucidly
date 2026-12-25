@@ -28,7 +28,7 @@ export function ExportSheet({ tx, wallets, onClose }: { tx: Transaction[]; walle
   const toggleCat = (c: string) => setCats((cs) => (cs.includes(c) ? cs.filter((x) => x !== c) : [...cs, c]));
   const download = () => {
     const csv = buildCsv(rows, { sep, wallets });
-    downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `clearwell-transaksi-${range.from || "awal"}_${range.to || "akhir"}.csv`);
+    downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `lucidly-transaksi-${range.from || "awal"}_${range.to || "akhir"}.csv`);
   };
 
   return (

@@ -288,7 +288,7 @@ export default function App() {
     <UsedProofs.Provider value={usedProofs}>
       {page === "home" && (
         <>
-          <h1>Clearwell</h1>
+          <h1>Lucidly</h1>
           <QuickAdd
             cats={cats}
             wallets={wallets}
@@ -511,7 +511,7 @@ export default function App() {
                 <button className="lnk" onClick={() => setSheet("features")}>Daftar fitur</button>
               </div>
             </div>
-            <div className="lbl">Kenali semua fitur Clearwell lewat tur singkat atau daftar fitur.</div>
+            <div className="lbl">Kenali semua fitur Lucidly lewat tur singkat atau daftar fitur.</div>
           </div>
 
           <div className="sec glass">
